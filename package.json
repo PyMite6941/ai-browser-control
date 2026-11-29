@@ -1,5 +1,5 @@
 {
-  "name": "ai-browser-control",
+  "name": "@ai-clyde/ai-browser-control",
   "version": "1.0.0",
   "description": "Let an AI control a browser securely and easily — a dedicated AI-managed tab with click/type/navigate, local API model support, human monitoring dashboard, and a Chrome extension that connects to your computer without signing in.",
   "main": "./dist/index.js",

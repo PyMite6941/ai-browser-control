@@ -21,7 +21,7 @@ A human monitoring dashboard reviews screenshots and page state in real time and
 
 ```bash
 # 1. Install
-npm install -g ai-browser-control
+npm install -g @ai-clyde/ai-browser-control
 
 # 2. Launch Chrome with remote debugging
 chrome --remote-debugging-port=9222 --user-data-dir=/tmp/ai-chrome-profile
