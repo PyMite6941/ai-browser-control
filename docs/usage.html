@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#101827" />
+    <meta name="description" content="Usage guide for AI Browser Control: CLI, library API, actions, monitoring, confirm/deny, local models." />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <title>Usage — AI Browser Control</title>
+    <link rel="stylesheet" href="./site.css" />
+  </head>
+  <body>
+    <header>
+      <nav class="wrap" aria-label="Main navigation">
+        <a class="brand" href="./">AI Browser Control</a>
+        <div class="nav-links">
+          <a href="./">Home</a>
+          <a href="./setup.html">Setup</a>
+          <a href="./monitor.html">Monitor</a>
+          <a href="https://github.com/PyMite6941/ai-browser-control">GitHub</a>
+        </div>
+      </nav>
+    </header>
+
+    <main class="wrap docs-main">
+      <h1>Usage</h1>
+      <p class="page-crumb"><a href="./">Home</a> &rsaquo; Usage</p>
+
+      <section>
+        <h2>CLI</h2>
+        <pre>ai-browser-control                     # start with .env defaults
+ai-browser-control --port 8765           # custom host port
+ai-browser-control --monitor-port 8766   # custom monitor port
+ai-browser-control --allowed-origin chrome-extension://abc123
+ai-browser-control --ai-config ./my-ai.json</pre>
+      </section>
+
+      <section>
+        <h2>Library API</h2>
+        <pre>import { BrowserController, HostServer, CDPClient } from 'ai-browser-control';
+import type { HostConfig, AIConfig } from 'ai-browser-control';
+
+// Low level: drive one AI-managed tab directly
+const controller = new BrowserController('http://localhost:9222', {
+  port: 8765,
+  monitorPort: 8766,
+  allowedOrigin: '*',
+  allowedUrls: ['*'],
+  confirmActions: [],
+});
+await controller.start();
+
+const result = await controller.execute({
+  type: 'navigate',
+  url: 'https://example.com',
+  reason: 'Open example.com',
+});
+console.log(result.url, result.title);
+
+const shot = await controller.execute({ type: 'screenshot' });
+// shot.data is a base64 PNG
+
+await controller.stop();</pre>
+      </section>
+
+      <section>
+        <h2>Host server (for the Chrome extension)</h2>
+        <pre>import { HostServer } from 'ai-browser-control';
+
+const server = new HostServer({
+  port: 8765,
+  monitorPort: 8766,
+  allowedOrigin: 'chrome-extension://YOUR_EXTENSION_ID',
+  allowedUrls: ['https://example.com'],
+  confirmActions: ['submit', 'download'],
+});
+
+server.setAIConfig({
+  provider: 'openai-compatible',
+  baseUrl: 'http://localhost:11434/v1',
+  apiKey: 'ollama',
+  model: 'llama3.1',
+});
+
+await server.start();</pre>
+      </section>
+
+      <section>
+        <h2>Action types</h2>
+        <table>
+          <thead><tr><th>type</th><th>fields</th><th>description</th></tr></thead>
+          <tbody>
+            <tr><td><code>navigate</code></td><td><code>url</code></td><td>Open a URL (checked against allow-list).</td></tr>
+            <tr><td><code>click</code></td><td><code>selector</code></td><td>Click a CSS selector on the page.</td></tr>
+            <tr><td><code>type</code></td><td><code>selector</code>, <code>text</code></td><td>Focus an element and type text.</td></tr>
+            <tr><td><code>press</code></td><td><code>key</code></td><td>Press a key (Enter, Tab, Escape, ArrowDown, …).</td></tr>
+            <tr><td><code>screenshot</code></td><td>—</td><td>Capture the tab as a base64 PNG.</td></tr>
+            <tr><td><code>getState</code></td><td>—</td><td>Return URL, title, and visible text.</td></tr>
+            <tr><td><code>wait</code></td><td><code>ms</code></td><td>Pause before the next action.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>Human confirmation</h2>
+        <p>When <code>CONFIRM_ACTIONS</code> includes an action type, the controller emits a <code>confirm</code> event and waits. The monitor dashboard and the extension both show pending actions with Approve / Deny buttons. Approved actions are re-submitted and run; denied ones are discarded. Confirmations time out after five minutes.</p>
+      </section>
+
+      <section>
+        <h2>Local models (no API cost)</h2>
+        <p>Because the provider is OpenAI-compatible, any local model server exposing a <code>/v1/chat/completions</code> endpoint works:</p>
+        <ul>
+          <li><b>Ollama:</b> <code>http://localhost:11434/v1</code>, model e.g. <code>llama3.1</code></li>
+          <li><b>LM Studio:</b> <code>http://localhost:1234/v1</code>, any loaded model</li>
+          <li><b>text-generation-webui / llama.cpp:</b> their OpenAI-compatible endpoint</li>
+        </ul>
+        <p class="note">Smaller local models may struggle to emit valid JSON actions. If parsing fails, the controller falls back to <code>getState</code> rather than acting blindly.</p>
+      </section>
+    </main>
+  </body>
+</html>

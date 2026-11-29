@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#101827" />
+    <meta name="description" content="AI Browser Control — let an AI control a browser securely and easily. A dedicated AI-managed tab with click/type/navigate, local API model support, human monitoring, and a Chrome extension that connects to your computer without signing in." />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <title>AI Browser Control — AI-controlled browsing, secure and local</title>
+    <link rel="stylesheet" href="./site.css" />
+  </head>
+  <body>
+    <header>
+      <nav class="wrap" aria-label="Main navigation">
+        <a class="brand" href="./">AI Browser Control</a>
+        <div class="nav-links">
+          <a href="#features">Features</a>
+          <a href="#quick-start">Quick start</a>
+          <a href="./setup.html">Setup</a>
+          <a href="./usage.html">Usage</a>
+          <a href="./monitor.html">Monitor</a>
+          <a href="https://github.com/PyMite6941/ai-browser-control">GitHub</a>
+        </div>
+      </nav>
+    </header>
+
+    <main class="wrap">
+      <div class="hero">
+        <div class="eyebrow">Local-first AI browser control</div>
+        <h1>Let an AI drive the browser — securely, on your machine.</h1>
+        <p class="lead">
+          AI Browser Control runs a single Chrome tab that the AI fully manages — navigate, click, type,
+          press keys, screenshot, and read page state. It works with any OpenAI-compatible endpoint
+          (OpenAI, Ollama, LM Studio, and other local models) with no subscriptions required. A human
+          monitoring dashboard reviews and approves actions in real time, and a Chrome extension lets
+          you control your own computer without signing in to anything.
+        </p>
+        <div class="actions">
+          <a class="button button-primary" href="#quick-start">Get started</a>
+          <a class="button" href="https://github.com/PyMite6941/ai-browser-control">View on GitHub</a>
+          <a class="button" href="https://github.com/PyMite6941/ai-browser-control/releases">Releases</a>
+          <a class="button" href="https://www.npmjs.com/package/ai-browser-control">npm package</a>
+        </div>
+      </div>
+
+      <div class="code-card" aria-label="Command line example">
+        <div class="code-top">Run the local host</div>
+        <pre><span class="prompt">$</span> npx ai-browser-control
+[ai-browser-control] host WS on :8765
+[ai-browser-control] monitor HTTP on :8766
+[ai-browser-control] AI-managed tab ready: about:blank</pre>
+      </div>
+
+      <section id="features">
+        <div class="wrap">
+          <h2>What it does</h2>
+          <p class="section-lead">A browser tab that belongs to the AI, with you in the loop.</p>
+          <div class="grid">
+            <article class="feature">
+              <h3>AI-managed tab</h3>
+              <p>One Chrome tab controlled through the Chrome DevTools Protocol: navigate, click, type, press keys, screenshot, and read page state.</p>
+            </article>
+            <article class="feature">
+              <h3>Any AI model</h3>
+              <p>Connect to OpenAI or any OpenAI-compatible endpoint — including Ollama and LM Studio on localhost for zero API cost. No vendor lock-in.</p>
+            </article>
+            <article class="feature">
+              <h3>Human in the loop</h3>
+              <p>A monitoring dashboard shows live screenshots and page state. Actions like form submission and downloads can require human approval before they run.</p>
+            </article>
+            <article class="feature">
+              <h3>Chrome extension, no sign-in</h3>
+              <p>An extension connects securely to the local host on your machine and relays actions. No accounts, no OAuth, no cloud relay.</p>
+            </article>
+            <article class="feature">
+              <h3>URL allow-list</h3>
+              <p>Restrict the AI to the domains you trust. Everything else is blocked by default.</p>
+            </article>
+            <article class="feature">
+              <h3>npm package</h3>
+              <p>Install <code>ai-browser-control</code> and use it as a library, CLI, or the local host server.</p>
+            </article>
+          </div>
+          <p class="note">This is an automation tool, not a security boundary. Review what the AI is allowed to do, keep sensitive sites off the allow-list, and treat AI-proposed actions as suggestions you can deny.</p>
+        </div>
+      </section>
+
+      <section id="quick-start">
+        <div class="wrap">
+          <h2>Quick start</h2>
+          <p class="section-lead">Install from npm, start the host, open Chrome with remote debugging, and connect the extension.</p>
+          <div class="grid">
+            <article class="feature">
+              <h3>1. Install</h3>
+              <pre>npm install -g ai-browser-control</pre>
+            </article>
+            <article class="feature">
+              <h3>2. Start Chrome with CDP</h3>
+              <pre>chrome --remote-debugging-port=9222</pre>
+            </article>
+            <article class="feature">
+              <h3>3. Start the host</h3>
+              <pre>ai-browser-control</pre>
+            </article>
+            <article class="feature">
+              <h3>4. Open the monitor</h3>
+              <pre>http://localhost:8766</pre>
+            </article>
+          </div>
+          <p class="note">See <a href="./setup.html">setup</a> for Chrome flags, extension loading, AI provider config (cloud or local), and the URL allow-list.</p>
+        </div>
+      </section>
+
+      <footer>
+        <div class="wrap">
+          <span>AI Browser Control · MIT License</span>
+          <span><a href="https://github.com/PyMite6941/ai-browser-control">Source on GitHub</a></span>
+        </div>
+      </footer>
+    </main>
+  </body>
+</html>

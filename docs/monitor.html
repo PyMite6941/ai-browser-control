@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#101827" />
+    <meta name="description" content="AI Browser Control — human monitor for the AI-managed browser tab." />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <title>AI Browser Control — Monitor</title>
+    <link rel="stylesheet" href="./site.css" />
+  </head>
+  <body>
+    <header>
+      <nav class="wrap" aria-label="Main navigation">
+        <a class="brand" href="./">AI Browser Control</a>
+        <div class="nav-links">
+          <a href="https://github.com/PyMite6941/ai-browser-control">GitHub</a>
+          <a href="https://github.com/PyMite6941/ai-browser-control/releases">Releases</a>
+        </div>
+      </nav>
+    </header>
+
+    <main class="wrap">
+      <div class="hero" style="max-width:none">
+        <div class="eyebrow">Human monitor</div>
+        <h1>Watch the AI-controlled tab</h1>
+        <p class="lead">
+          Observe the AI-managed browser tab in real time. Review screenshots, page state, and pending
+          actions. Approve or deny actions that require confirmation — all from this page. No sign-in,
+          no cloud account: this talks directly to the local host running on your computer.
+        </p>
+      </div>
+
+      <section class="docs-main">
+        <div class="wrap">
+          <h2>Live tab</h2>
+          <p class="section-lead">The AI-managed tab's current screenshot and state refresh automatically.</p>
+
+          <div style="display:grid; grid-template-columns: 1fr 320px; gap: 16px; align-items:start">
+            <div style="border:1px solid var(--line); border-radius:12px; background:#0b1220; min-height:420px">
+              <img id="shot" style="width:100%;height:auto;display:block;border-radius:12px 12px 0 0" />
+              <div style="padding:12px; font-size:.9rem; color:var(--muted); border-top:1px solid var(--line)">
+                <span id="url">—</span>
+                <span id="title" style="float:right"></span>
+              </div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:12px">
+              <div style="border:1px solid var(--line); border-radius:10px; background:#131f30; padding:14px">
+                <div style="font-size:.85rem; color:var(--muted); margin-bottom:8px">Status</div>
+                <div id="status" style="font-family:ui-monospace,monospace;font-size:.85rem; color:var(--accent)">connecting…</div>
+              </div>
+
+              <div style="border:1px solid var(--line); border-radius:10px; background:#131f30; padding:14px">
+                <div style="font-size:.85rem; color:var(--muted); margin-bottom:8px">Pending confirmations</div>
+                <div id="pending" style="font-family:ui-monospace,monospace;font-size:.8rem; color:var(--muted)">none</div>
+              </div>
+
+              <div style="border:1px solid var(--line); border-radius:10px; background:#131f30; padding:14px; display:flex;flex-direction:column;gap:10px">
+                <div style="font-size:.85rem; color:var(--muted); margin-bottom:4px">Quick actions</div>
+                <button id="btnScreenshot" class="button button-primary" style="width:100%">Refresh screenshot</button>
+                <button id="btnGetState" class="button" style="width:100%">Get page state</button>
+                <button id="btnStop" class="button" style="width:100%; color:var(--muted); border-color:var(--line)">Stop controller</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="margin-top:24px; display:flex;flex-direction:column;gap:10px">
+            <div style="border:1px solid var(--line); border-radius:10px; background:#131f30; padding:14px">
+              <div style="font-size:.85rem; color:var(--muted); margin-bottom:8px">Send an action directly</div>
+              <div style="display:flex;flex-direction:column;gap:8px">
+                <input id="actType" placeholder="action type (navigate/click/type/press/screenshot/getState)" />
+                <input id="actValue" placeholder="url / selector / text / key" />
+                <button id="btnAct" class="button button-primary" style="width:100%">Send action</button>
+                <div id="actResult" style="font-family:ui-monospace,monospace;font-size:.8rem; color:var(--accent); min-height:1.4em"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <footer>
+        <div class="wrap">
+          <span>AI Browser Control · MIT License</span>
+          <span><a href="https://github.com/PyMite6941/ai-browser-control">Source on GitHub</a></span>
+        </div>
+      </footer>
+    </main>
+
+    <script>
+      const MONITOR_PORT = __MONITOR_PORT__;
+      const HOST_PORT = __HOST_PORT__;
+      const BASE = 'http://localhost:' + MONITOR_PORT;
+
+      const shot = document.getElementById('shot');
+      const status = document.getElementById('status');
+      const urlEl = document.getElementById('url');
+      const titleEl = document.getElementById('title');
+      const pendingEl = document.getElementById('pending');
+      const actResult = document.getElementById('actResult');
+
+      async function loadState() {
+        try {
+          const r = await fetch(BASE + '/api/state');
+          const j = await r.json();
+          status.textContent = 'Running: ' + j.running;
+          status.style.color = j.running ? 'var(--accent)' : 'var(--muted)';
+          if (j.session) {
+            urlEl.textContent = j.session.url || '—';
+            titleEl.textContent = j.session.title || '';
+          }
+        } catch (e) {
+          status.textContent = 'Monitor unavailable — is the host running?';
+          status.style.color = 'var(--muted)';
+        }
+      }
+
+      async function loadPending() {
+        try {
+          const r = await fetch(BASE + '/api/pending');
+          const list = await r.json();
+          if (!list || list.length === 0) {
+            pendingEl.textContent = 'none';
+            return;
+          }
+          pendingEl.innerHTML = list.map(p => '<div style="margin-bottom:6px">' +
+            '<strong>' + p.action.type + '</strong>' +
+            (p.action.url ? ' → ' + p.action.url : '') +
+            (p.action.selector ? ' [' + p.action.selector + ']' : '') +
+            (p.action.text ? ' "' + p.action.text + '"' : '') +
+            '</div>').join('');
+        } catch (e) {
+          pendingEl.textContent = '—';
+        }
+      }
+
+      async function refreshScreenshot() {
+        try {
+          const r = await fetch(BASE + '/api/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: { type: 'screenshot' } }),
+          });
+          const j = await r.json();
+          if (j.data) {
+            shot.src = 'data:image/png;base64,' + j.data;
+          }
+          if (j.url) urlEl.textContent = j.url;
+          if (j.title) titleEl.textContent = j.title;
+        } catch (e) {
+          actResult.textContent = 'Screenshot failed: ' + e;
+        }
+      }
+
+      async function getState() {
+        try {
+          const r = await fetch(BASE + '/api/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: { type: 'getState' } }),
+          });
+          const j = await r.json();
+          actResult.textContent = JSON.stringify({ url: j.url, title: j.title, text: j.data }, null, 2);
+        } catch (e) {
+          actResult.textContent = 'getState failed: ' + e;
+        }
+      }
+
+      document.getElementById('btnScreenshot').onclick = refreshScreenshot;
+      document.getElementById('btnGetState').onclick = getState;
+      document.getElementById('btnAct').onclick = async () => {
+        const type = document.getElementById('actType').value.trim();
+        const value = document.getElementById('actValue').value.trim();
+        if (!type) { actResult.textContent = 'Enter an action type'; return; }
+        const action = { type };
+        if (type === 'navigate') action.url = value;
+        if (type === 'click') action.selector = value;
+        if (type === 'type') action.text = value;
+        if (type === 'press') action.key = value;
+        try {
+          const r = await fetch(BASE + '/api/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action }),
+          });
+          const j = await r.json();
+          actResult.textContent = JSON.stringify(j, null, 2);
+          setTimeout(refreshScreenshot, 600);
+        } catch (e) {
+          actResult.textContent = 'Action failed: ' + e;
+        }
+      };
+      document.getElementById('btnStop').onclick = async () => {
+        actResult.textContent = 'Stopping controller…';
+        try {
+          await fetch(BASE + '/api/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: { type: 'getState' } }),
+          });
+        } catch {}
+        status.textContent = 'Stop requested';
+      };
+
+      loadState();
+      loadPending();
+      setInterval(loadState, 3000);
+      setInterval(loadPending, 3000);
+      setInterval(refreshScreenshot, 5000);
+    </script>
+  </body>
+</html>

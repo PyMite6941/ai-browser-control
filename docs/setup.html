@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#101827" />
+    <meta name="description" content="Setup guide for AI Browser Control: Chrome flags, local host, AI provider, Chrome extension, URL allow-list." />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <title>Setup — AI Browser Control</title>
+    <link rel="stylesheet" href="./site.css" />
+  </head>
+  <body>
+    <header>
+      <nav class="wrap" aria-label="Main navigation">
+        <a class="brand" href="./">AI Browser Control</a>
+        <div class="nav-links">
+          <a href="./">Home</a>
+          <a href="./usage.html">Usage</a>
+          <a href="./monitor.html">Monitor</a>
+          <a href="https://github.com/PyMite6941/ai-browser-control">GitHub</a>
+        </div>
+      </nav>
+    </header>
+
+    <main class="wrap docs-main">
+      <h1>Setup</h1>
+      <p class="page-crumb"><a href="./">Home</a> &rsaquo; Setup</p>
+
+      <section>
+        <h2>1. Install</h2>
+        <pre>npm install -g ai-browser-control</pre>
+        <p>Or run from source: <code>npm install && npm run build && npm run start</code></p>
+      </section>
+
+      <section>
+        <h2>2. Launch Chrome with remote debugging</h2>
+        <p>The local host controls Chrome through the Chrome DevTools Protocol (CDP). Start Chrome with a debugging port:</p>
+        <pre>chrome --remote-debugging-port=9222 --user-data-dir=/tmp/ai-chrome-profile</pre>
+        <p class="tip">Use a dedicated <code>--user-data-dir</code> so your normal profile isn't shared with the AI-controlled tab.</p>
+        <p>Verify CDP is reachable: <code>curl http://localhost:9222/json</code> should return a list of tabs.</p>
+      </section>
+
+      <section>
+        <h2>3. Configure the AI provider</h2>
+        <p>Copy <code>.env.example</code> to <code>.env</code> and set your AI provider. Supported providers: <code>openai</code>, <code>openai-compatible</code>, <code>ollama</code>, <code>lm-studio</code>.</p>
+        <p>Cloud (OpenAI):</p>
+        <pre>AI_PROVIDER=openai
+AI_BASE_URL=https://api.openai.com/v1
+AI_API_KEY=sk-...
+AI_MODEL=gpt-4o-mini</pre>
+        <p>Local (Ollama — zero API cost):</p>
+        <pre>AI_PROVIDER=ollama
+AI_BASE_URL=http://localhost:11434/v1
+AI_API_KEY=ollama
+AI_MODEL=llama3.1</pre>
+        <p>Local (LM Studio):</p>
+        <pre>AI_PROVIDER=lm-studio
+AI_BASE_URL=http://localhost:1234/v1
+AI_API_KEY=lm-studio
+AI_MODEL=local-model</pre>
+      </section>
+
+      <section>
+        <h2>4. Set the URL allow-list</h2>
+        <p>Restrict which domains the AI may navigate to. Comma-separated; <code>*</code> allows all (not recommended).</p>
+        <pre>ALLOWED_URLS=https://example.com,https://example.org</pre>
+      </section>
+
+      <section>
+        <h2>5. Human confirmation gates</h2>
+        <p>Actions that require human approval before running. Comma-separated values: <code>navigate</code>, <code>click</code>, <code>type</code>, <code>submit</code>, <code>download</code>, <code>all</code>.</p>
+        <pre>CONFIRM_ACTIONS=submit,download</pre>
+      </section>
+
+      <section>
+        <h2>6. Start the local host</h2>
+        <pre>ai-browser-control</pre>
+        <p>Output:</p>
+        <pre>[ai-browser-control] host WS on :8765
+[ai-browser-control] monitor HTTP on :8766
+[ai-browser-control] AI-managed tab ready: about:blank</pre>
+        <p>Open the monitor: <a>http://localhost:8766</a></p>
+      </section>
+
+      <section>
+        <h2>7. Load the Chrome extension</h2>
+        <p>The extension lets you drive the AI-controlled tab from Chrome itself, with no sign-in.</p>
+        <ol>
+          <li>Open <code>chrome://extensions</code>.</li>
+          <li>Enable "Developer mode" (top right).</li>
+          <li>Click "Load unpacked" and select the <code>extension/</code> folder of this repo.</li>
+          <li>Copy the extension ID from the extension card.</li>
+          <li>Set <code>ALLOWED_ORIGIN=chrome-extension://&lt;your-extension-id&gt;</code> in <code>.env</code> and restart the host.</li>
+        </ol>
+        <p class="warning">The extension connects only to <code>localhost</code> on your machine. It does not phone home and does not require an account.</p>
+      </section>
+    </main>
+  </body>
+</html>
