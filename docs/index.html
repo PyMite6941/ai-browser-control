@@ -29,11 +29,10 @@
         <div class="eyebrow">Local-first AI browser control</div>
         <h1>Let an AI drive the browser — securely, on your machine.</h1>
         <p class="lead">
-          AI Browser Control runs a single Chrome tab that the AI fully manages — navigate, click, type,
-          press keys, screenshot, and read page state. It works with any OpenAI-compatible endpoint
-          (OpenAI, Ollama, LM Studio, and other local models) with no subscriptions required. A human
-          monitoring dashboard reviews and approves actions in real time, and a Chrome extension lets
-          you control your own computer without signing in to anything.
+          Give an AI its own Chrome window and a task in plain English. It navigates, clicks, types,
+          scrolls and reads pages step by step, with any OpenAI-compatible model, including free local
+          ones on Ollama or LM Studio. You watch live, approve the actions you've marked as sensitive, and
+          can stop it at any time. No accounts, no cloud relay.
         </p>
         <div class="actions">
           <a class="button button-primary" href="#quick-start">Get started</a>
@@ -44,11 +43,17 @@
       </div>
 
       <div class="code-card" aria-label="Command line example">
-        <div class="code-top">Run the local host</div>
-        <pre><span class="prompt">$</span> npx ai-browser-control
-[ai-browser-control] host WS on :8765
-[ai-browser-control] monitor HTTP on :8766
-[ai-browser-control] AI-managed tab ready: about:blank</pre>
+        <div class="code-top">One task from the terminal</div>
+        <pre><span class="prompt">$</span> ai-browser-control --task "Open example.com and follow its link"
+[ai-browser-control] launching Chrome with remote debugging on port 9222…
+[ai-browser-control] AI-managed tab ready.
+[ai-browser-control] monitor:   http://127.0.0.1:8766/
+[ai-browser-control] task started: Open example.com and follow its link
+[ai-browser-control] navigate https://example.com -> ok
+[ai-browser-control] click [data-abc-id="1"] -> ok
+[ai-browser-control] task done: Landed on: Example Domains
+
+DONE after 3 step(s): Landed on: Example Domains</pre>
       </div>
 
       <section id="features">
@@ -57,28 +62,28 @@
           <p class="section-lead">A browser tab that belongs to the AI, with you in the loop.</p>
           <div class="grid">
             <article class="feature">
-              <h3>AI-managed tab</h3>
-              <p>One Chrome tab controlled through the Chrome DevTools Protocol: navigate, click, type, press keys, screenshot, and read page state.</p>
+              <h3>A window of its own</h3>
+            <p>The AI works in a tab it opens in a separate window, driven over the Chrome DevTools Protocol. It never touches your other tabs, and the CLI can launch Chrome with a separate profile for it.</p>
             </article>
             <article class="feature">
               <h3>Any AI model</h3>
-              <p>Connect to OpenAI or any OpenAI-compatible endpoint — including Ollama and LM Studio on localhost for zero API cost. No vendor lock-in.</p>
+            <p>Any OpenAI-compatible endpoint works: OpenAI, or Ollama and LM Studio on localhost at no API cost. The model sees each element with an exact selector, so small models can still act precisely.</p>
             </article>
             <article class="feature">
               <h3>Human in the loop</h3>
-              <p>A monitoring dashboard shows live screenshots and page state. Actions like form submission and downloads can require human approval before they run.</p>
+            <p>A live dashboard streams the AI tab. Mark action types (or just submits) as sensitive, and they wait for your Approve or Deny. Stop a task at any moment.</p>
             </article>
             <article class="feature">
               <h3>Chrome extension, no sign-in</h3>
-              <p>An extension connects securely to the local host on your machine and relays actions. No accounts, no OAuth, no cloud relay.</p>
+            <p>Approve actions, watch the tab and start tasks from your toolbar. The extension talks only to the host on 127.0.0.1. No accounts, no OAuth, no cloud relay.</p>
             </article>
             <article class="feature">
               <h3>URL allow-list</h3>
-              <p>Restrict the AI to the domains you trust. Everything else is blocked by default.</p>
+            <p>Limit the AI to the sites you trust. The list is enforced at the network layer, so links, redirects and form posts can't get around it.</p>
             </article>
             <article class="feature">
-              <h3>npm package</h3>
-              <p>Install <code>ai-browser-control</code> and use it as a library, CLI, or the local host server.</p>
+              <h3>CLI, library or API</h3>
+            <p>Run <code>ai-browser-control</code>, import the controller in Node, or script the local HTTP API. All of them share the same safety rules.</p>
             </article>
           </div>
           <p class="note">This is an automation tool, not a security boundary. Review what the AI is allowed to do, keep sensitive sites off the allow-list, and treat AI-proposed actions as suggestions you can deny.</p>
@@ -88,15 +93,16 @@
       <section id="quick-start">
         <div class="wrap">
           <h2>Quick start</h2>
-          <p class="section-lead">Install from npm, start the host, open Chrome with remote debugging, and connect the extension.</p>
-          <div class="grid">
+          <p class="section-lead">Install, point it at a model, start it, and open the monitor. Chrome is launched for you.</p>
+          <div class="grid grid-2">
             <article class="feature">
               <h3>1. Install</h3>
-              <pre>npm install -g ai-browser-control</pre>
+            <pre>npm install -g @ai-clyde/ai-browser-control</pre>
             </article>
             <article class="feature">
-              <h3>2. Start Chrome with CDP</h3>
-              <pre>chrome --remote-debugging-port=9222</pre>
+              <h3>2. Choose a model</h3>
+            <pre>AI_BASE_URL=http://localhost:11434/v1
+AI_MODEL=llama3.1</pre>
             </article>
             <article class="feature">
               <h3>3. Start the host</h3>
@@ -104,10 +110,10 @@
             </article>
             <article class="feature">
               <h3>4. Open the monitor</h3>
-              <pre>http://localhost:8766</pre>
+            <pre>http://127.0.0.1:8766</pre>
             </article>
           </div>
-          <p class="note">See <a href="./setup.html">setup</a> for Chrome flags, extension loading, AI provider config (cloud or local), and the URL allow-list.</p>
+          <p class="note">See <a href="./setup.html">setup</a> for using your own Chrome, loading the extension, cloud or local models, the URL allow-list and approvals.</p>
         </div>
       </section>
 

@@ -1,127 +1,219 @@
-// Popup UI for the AI Browser Control Chrome extension.
-// Sends actions to the local host WebSocket via the background service worker.
+// Popup UI. Everything goes through the background service worker, which
+// owns the WebSocket to the local host.
 
-const dot = document.getElementById('dot');
-const status = document.getElementById('status');
-const hostPort = document.getElementById('hostPort');
-const actType = document.getElementById('actType');
-const actValue = document.getElementById('actValue');
-const btnSend = document.getElementById('btnSend');
-const btnRefresh = document.getElementById('btnRefresh');
-const result = document.getElementById('result');
-const confirmBox = document.getElementById('confirm');
-const confirmAct = document.getElementById('confirmAct');
-const btnApprove = document.getElementById('btnApprove');
-const btnDeny = document.getElementById('btnDeny');
-const shot = document.getElementById('shot');
+const $ = (id) => document.getElementById(id);
+const ui = { connected: false, pending: {}, hasAI: false, running: false, taskRunning: false, monitorPort: 8766 };
 
-let pendingRequestId = null;
-
-function setConnected(on) {
-  dot.className = 'dot ' + (on ? 'on' : '');
-  status.textContent = on ? 'Connected to host' : 'Not connected';
-  status.style.color = on ? 'var(--accent)' : 'var(--muted)';
-}
-
-async function sendToHost(msg) {
-  try {
-    const res = await chrome.runtime.sendMessage(msg);
-    return res;
-  } catch (e) {
-    return { ok: false, error: String(e) };
+function describe(a) {
+  if (!a) return '';
+  switch (a.type) {
+    case 'navigate': return 'navigate ' + a.url;
+    case 'click': return 'click ' + a.selector;
+    case 'type': return 'type ' + JSON.stringify(a.text) + ' into ' + a.selector;
+    case 'press': return 'press ' + a.key;
+    case 'scroll': return 'scroll ' + (a.direction || 'down');
+    case 'wait': return 'wait ' + (a.ms ?? 1000) + 'ms';
+    case 'done': return 'done' + (a.text ? ': ' + a.text : '');
+    default: return a.type;
   }
 }
 
-async function savePort() {
-  const p = hostPort.value.trim() || '8765';
-  await chrome.storage.local.set({ hostPort: p });
+function request(body) {
+  return chrome.runtime.sendMessage({ to: 'background', op: 'request', body })
+    .catch((err) => ({ kind: 'error', error: String(err) }));
 }
 
-async function sendAction() {
-  const type = actType.value;
-  const value = actValue.value.trim();
-  const action = { type };
-  if (type === 'navigate') action.url = value;
-  if (type === 'click') action.selector = value;
-  if (type === 'type') action.text = value;
-  if (type === 'press') action.key = value;
+// ---------- rendering ----------
 
-  result.textContent = 'Sending…';
-  const res = await sendToHost({ kind: 'action', action });
-  if (res && res.ok) {
-    result.textContent = 'Sent. Result: ' + JSON.stringify(res.result || {});
-  } else {
-    result.textContent = 'Failed: ' + (res && res.error ? res.error : 'unknown');
-  }
+function renderConnection(connected, error) {
+  ui.connected = connected;
+  $('dot').className = 'dot' + (connected ? ' on' : '');
+  $('connText').textContent = connected ? (ui.running ? 'connected' : 'host up, no tab') : 'offline';
+  $('offline').hidden = connected;
+  $('offlineText').textContent = error || 'Not connected to the local host.';
+  for (const id of ['taskBox', 'manualBox', 'footer']) $(id).hidden = !connected;
+  if (!connected) $('approvalsBox').hidden = true;
+  renderTask(null);
 }
 
-async function refresh() {
-  result.textContent = 'Refreshing…';
-  const res = await sendToHost({ kind: 'state' });
-  if (res && res.session) {
-    result.textContent = res.session.url || '—';
-    shot.src = '';
-    shot.classList.add('hidden');
-  } else {
-    result.textContent = res && res.error ? res.error : 'No state';
-  }
-}
-
-async function screenshot() {
-  result.textContent = 'Capturing…';
-  const res = await sendToHost({ kind: 'screenshot' });
-  if (res && res.data) {
-    shot.src = 'data:image/png;base64,' + res.data;
-    shot.classList.remove('hidden');
-    result.textContent = 'Screenshot captured';
-  } else {
-    result.textContent = res && res.error ? res.error : 'No screenshot';
-  }
-}
-
-// Listen for messages from the background (host updates / confirmations).
-chrome.runtime.onMessage.addListener((msg) => {
-  if (!msg) return;
-  if (msg.kind === 'connected') setConnected(true);
-  if (msg.kind === 'confirm') {
-    pendingRequestId = msg.requestId;
-    confirmAct.textContent = msg.action.type + ' ' +
-      (msg.action.url || msg.action.selector || msg.action.text || msg.action.key || '');
-    confirmBox.classList.remove('hidden');
-    result.textContent = 'Awaiting your approval…';
-  }
-  if (msg.kind === 'confirmResult') {
-    confirmBox.classList.add('hidden');
-    pendingRequestId = null;
-    result.textContent = msg.approved ? 'Approved.' : 'Denied.';
-    if (msg.result && msg.result.data) {
-      shot.src = 'data:image/png;base64,' + msg.result.data;
-      shot.classList.remove('hidden');
+function renderApprovals() {
+  const list = Object.values(ui.pending);
+  $('approvalsBox').hidden = !ui.connected || list.length === 0;
+  const box = $('approvals');
+  box.replaceChildren();
+  for (const p of list) {
+    const card = document.createElement('div');
+    card.className = 'approval';
+    const what = document.createElement('div');
+    what.className = 'what';
+    what.textContent = describe(p.action);
+    card.append(what);
+    if (p.action.reason) {
+      const why = document.createElement('div');
+      why.className = 'why';
+      why.textContent = p.action.reason;
+      card.append(why);
     }
+    const row = document.createElement('div');
+    row.className = 'row';
+    const yes = Object.assign(document.createElement('button'), { className: 'approve', type: 'button', textContent: 'Approve' });
+    const no = Object.assign(document.createElement('button'), { className: 'deny', type: 'button', textContent: 'Deny' });
+    const answer = async (approve) => {
+      yes.disabled = no.disabled = true;
+      const r = await request({ kind: approve ? 'confirm' : 'deny', requestId: p.requestId });
+      if (!r.ok) {
+        delete ui.pending[p.requestId];
+        renderApprovals();
+      }
+    };
+    yes.onclick = () => answer(true);
+    no.onclick = () => answer(false);
+    row.append(yes, no);
+    card.append(row);
+    box.append(card);
   }
-  if (msg.kind === 'screenshot') {
-    shot.src = 'data:image/png;base64,' + msg.data;
-    shot.classList.remove('hidden');
+}
+
+function renderFrame(f) {
+  if (!f || !f.data) return;
+  $('shot').src = 'data:' + (f.mime || 'image/jpeg') + ';base64,' + f.data;
+  $('page').textContent = f.title ? f.title + ' — ' + f.url : f.url || '';
+  $('viewBox').hidden = !ui.connected;
+}
+
+function renderTask(m) {
+  const st = $('taskStatus');
+  if (m) {
+    if (m.state === 'started') st.textContent = 'Started…';
+    else if (m.state === 'thinking') st.textContent = 'Step ' + m.step + ': thinking…';
+    else if (m.state === 'acting') st.textContent = 'Step ' + m.step + ': ' + describe(m.action);
+    else if (m.state === 'step') st.textContent = 'Step ' + m.step + ': ' + describe(m.action) + (m.result.ok ? ' ✓' : ' ✗ ' + m.result.error);
+    else if (m.state === 'done') st.textContent = '✓ ' + m.summary;
+    else if (m.state === 'failed') st.textContent = '✗ ' + m.summary;
+    st.style.color = m.state === 'done' ? 'var(--ok)' : m.state === 'failed' ? 'var(--bad)' : '';
+    ui.taskRunning = !['done', 'failed'].includes(m.state);
+  }
+  if (ui.connected && !ui.hasAI) {
+    st.textContent = 'No AI model configured on the host (AI_BASE_URL, AI_MODEL). Manual actions still work.';
+    st.style.color = '';
+  }
+  $('btnRun').disabled = !ui.connected || !ui.hasAI || !ui.running || ui.taskRunning;
+  $('btnStop').disabled = !ui.taskRunning;
+}
+
+function applySnapshot(s) {
+  if (!s) return;
+  ui.hasAI = !!s.hasAI;
+  ui.running = !!s.running;
+  ui.taskRunning = !!s.taskRunning;
+  if (s.config && s.config.monitorPort) ui.monitorPort = s.config.monitorPort;
+  ui.pending = Object.fromEntries((s.pending || []).map((p) => [p.requestId, p]));
+  renderConnection(ui.connected, '');
+  renderApprovals();
+  renderTask(s.taskRunning ? s.task : null);
+}
+
+// ---------- host events relayed by the background ----------
+
+chrome.runtime.onMessage.addListener((envelope) => {
+  if (!envelope || envelope.from !== 'host') return;
+  const m = envelope.msg;
+  switch (m.kind) {
+    case '_connection':
+      renderConnection(m.connected, m.error);
+      if (m.connected) request({ kind: 'state' }).then(applySnapshot);
+      break;
+    case 'hello':
+    case 'state':
+      applySnapshot(m);
+      break;
+    case 'confirm':
+      ui.pending[m.requestId] = { requestId: m.requestId, action: m.action };
+      renderApprovals();
+      break;
+    case 'resolved':
+      delete ui.pending[m.requestId];
+      renderApprovals();
+      break;
+    case 'frame':
+      renderFrame(m);
+      break;
+    case 'task':
+      renderTask(m);
+      break;
+    case 'status':
+      request({ kind: 'state' }).then(applySnapshot);
+      break;
   }
 });
 
-btnSend.addEventListener('click', async () => {
-  await savePort();
-  if (actType.value === 'screenshot') { screenshot(); return; }
-  sendAction();
-});
-btnRefresh.addEventListener('click', refresh);
-btnApprove.addEventListener('click', async () => {
-  await sendToHost({ kind: 'confirm', requestId: pendingRequestId });
-});
-btnDeny.addEventListener('click', async () => {
-  await sendToHost({ kind: 'deny', requestId: pendingRequestId });
-});
+// ---------- controls ----------
 
-// Persist port on change.
-hostPort.addEventListener('change', savePort);
+$('btnRun').onclick = async () => {
+  const task = $('taskText').value.trim();
+  if (!task) return $('taskText').focus();
+  $('btnRun').disabled = true;
+  const r = await request({ kind: 'task', task });
+  if (r.kind === 'error') {
+    $('taskStatus').textContent = r.error;
+    $('taskStatus').style.color = 'var(--bad)';
+    renderTask(null);
+  }
+};
+$('btnStop').onclick = () => request({ kind: 'stopTask' });
 
-// Initial state.
-savePort();
-setConnected(false);
-refresh();
+const FIELDS = {
+  navigate: ['url', 'https://example.com'],
+  click: ['selector', 'CSS selector'],
+  type: ['selector', 'CSS selector of the field', 'text', 'Text to type'],
+  press: ['key', 'Enter, Tab, Escape, ArrowDown…'],
+  scroll: ['direction', 'down or up'],
+  back: [],
+};
+function syncFields() {
+  const f = FIELDS[$('actType').value];
+  $('actA').hidden = !f[0]; $('actA').placeholder = f[1] || ''; $('actA').setAttribute('aria-label', f[0] || '');
+  $('actB').hidden = !f[2]; $('actB').placeholder = f[3] || ''; $('actB').setAttribute('aria-label', f[2] || '');
+}
+$('actType').onchange = syncFields;
+syncFields();
+
+$('btnSend').onclick = async () => {
+  const type = $('actType').value;
+  const f = FIELDS[type];
+  const action = { type };
+  if (f[0]) action[f[0]] = $('actA').value.trim();
+  if (f[2]) action[f[2]] = $('actB').value;
+  $('result').textContent = 'Running ' + describe(action) + '…';
+  const r = await request({ kind: 'action', action });
+  if (r.kind === 'error') $('result').textContent = 'Error: ' + r.error;
+  else $('result').textContent = r.result.ok ? 'OK' + (r.result.url ? ' — ' + r.result.url : '') : 'Error: ' + r.result.error;
+};
+
+function openMonitor(e) {
+  e.preventDefault();
+  chrome.tabs.create({ url: 'http://127.0.0.1:' + ui.monitorPort + '/' });
+}
+$('openMonitor').onclick = openMonitor;
+$('shot').onclick = openMonitor;
+
+$('btnPort').onclick = async () => {
+  $('connText').textContent = 'connecting…';
+  const r = await chrome.runtime.sendMessage({ to: 'background', op: 'setPort', port: Number($('hostPort').value) });
+  if (!r.ok) renderConnection(false, r.error);
+};
+
+// ---------- initial load from the background cache ----------
+
+(async () => {
+  $('extId').textContent = 'chrome-extension://' + chrome.runtime.id;
+  const c = await chrome.runtime.sendMessage({ to: 'background', op: 'cache' });
+  $('hostPort').value = c.port;
+  renderConnection(c.connected, c.error);
+  applySnapshot(c.snapshot);
+  ui.pending = c.pending || {};
+  renderApprovals();
+  renderFrame(c.frame);
+  if (c.task && c.snapshot && c.snapshot.taskRunning) renderTask(c.task);
+  if (c.connected) request({ kind: 'state' }).then(applySnapshot);
+})();

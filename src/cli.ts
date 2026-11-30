@@ -1,74 +1,98 @@
 #!/usr/bin/env node
-// AI Browser Control CLI.
-// Usage:
-//   npm run start            # start the local host (AI tab + extension WS + monitor)
-//   npm run start -- --ai-config ./my-ai.json
-//   npm run start -- --port 8765 --monitor-port 8766
+// AI Browser Control CLI. Run with --help for options.
 
+import 'dotenv/config';
+import { isCdpReachable, launchChrome, type LaunchedChrome } from './chrome-launcher.js';
+import { HELP, parseCli } from './config.js';
 import { HostServer } from './server.js';
-import type { AIConfig, HostConfig } from './types.js';
-import fs from 'fs';
 
-function parseArgs(argv: string[]): { config: HostConfig; aiConfig?: AIConfig } {
-  const config: HostConfig = {
-    port: 8765,
-    monitorPort: 8766,
-    allowedOrigin: '*',
-    allowedUrls: ['*'],
-    confirmActions: ['submit', 'download'],
+async function main(): Promise<number> {
+  let opts;
+  try {
+    opts = parseCli(process.argv.slice(2));
+  } catch (err) {
+    console.error(`Error: ${(err as Error).message}`);
+    return 2;
+  }
+  if (opts.help) {
+    console.log(HELP);
+    return 0;
+  }
+  if (opts.version) {
+    console.log(require('../package.json').version);
+    return 0;
+  }
+
+  let chrome: LaunchedChrome | undefined;
+  const cdpUrl = opts.host.cdpUrl!;
+  const needLaunch = opts.launch === 'always' || (opts.launch === 'auto' && !(await isCdpReachable(cdpUrl)));
+  if (needLaunch) {
+    let debugPort = 9222;
+    try {
+      debugPort = Number(new URL(cdpUrl).port) || 9222;
+    } catch {}
+    console.log(`[ai-browser-control] launching Chrome with remote debugging on port ${debugPort}…`);
+    chrome = await launchChrome({ port: debugPort, profileDir: opts.profileDir, headless: opts.headless });
+    opts.host.cdpUrl = chrome.endpoint;
+  }
+
+  const server = new HostServer(opts.host);
+  if (opts.ai) server.setAIConfig(opts.ai);
+
+  let stopping = false;
+  const shutdown = async (code: number) => {
+    if (stopping) return;
+    stopping = true;
+    await server.stop().catch(() => {});
+    await chrome?.kill();
+    process.exit(code);
   };
-  let aiConfigPath: string | undefined;
-
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === '--port' && argv[i + 1]) { config.port = Number(argv[++i]); }
-    else if (a === '--monitor-port' && argv[i + 1]) { config.monitorPort = Number(argv[++i]); }
-    else if (a === '--allowed-origin' && argv[i + 1]) { config.allowedOrigin = argv[++i]; }
-    else if (a === '--allowed-urls' && argv[i + 1]) { config.allowedUrls = argv[++i].split(','); }
-    else if (a === '--confirm-actions' && argv[i + 1]) { config.confirmActions = argv[++i].split(','); }
-    else if (a === '--ai-config' && argv[i + 1]) { aiConfigPath = argv[++i]; }
-  }
-
-  let aiConfig: AIConfig | undefined;
-  if (aiConfigPath) {
-    const raw = fs.readFileSync(aiConfigPath, 'utf8');
-    aiConfig = JSON.parse(raw);
-  } else {
-    // Fall back to env vars.
-    const provider = process.env.AI_PROVIDER || 'openai-compatible';
-    if (provider && process.env.AI_BASE_URL && process.env.AI_API_KEY && process.env.AI_MODEL) {
-      aiConfig = {
-        provider: provider as any,
-        baseUrl: process.env.AI_BASE_URL,
-        apiKey: process.env.AI_API_KEY,
-        model: process.env.AI_MODEL,
-        temperature: process.env.AI_TEMPERATURE ? Number(process.env.AI_TEMPERATURE) : 0.2,
-        maxTokens: process.env.AI_MAX_TOKENS ? Number(process.env.AI_MAX_TOKENS) : 400,
-      };
+  process.on('SIGINT', () => shutdown(0));
+  process.on('SIGTERM', () => shutdown(0));
+  chrome?.process.once('exit', () => {
+    if (!stopping) {
+      console.log('[ai-browser-control] Chrome exited; shutting down.');
+      shutdown(0);
     }
+  });
+
+  try {
+    await server.start();
+  } catch (err) {
+    await chrome?.kill();
+    throw err;
   }
 
-  return { config, aiConfig };
-}
+  const c = opts.host;
+  console.log(`[ai-browser-control] monitor:   ${server.monitorUrl}`);
+  console.log(`[ai-browser-control] extension: ws://${c.bindHost === '0.0.0.0' ? '127.0.0.1' : c.bindHost}:${c.port}`);
+  console.log(`[ai-browser-control] AI model:  ${opts.ai ? `${opts.ai.model} @ ${opts.ai.baseUrl}` : 'not configured (manual actions only)'}`);
+  console.log(`[ai-browser-control] allowed URLs: ${c.allowedUrls.join(', ')} | approval needed for: ${c.confirmActions.join(', ') || 'nothing'}`);
 
-async function main() {
-  const { config, aiConfig } = parseArgs(process.argv.slice(2));
-  const server = new HostServer(config);
-  if (aiConfig) server.setAIConfig(aiConfig);
-
-  await server.start();
-
-  const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM'];
-  for (const sig of signals) {
-    process.on(sig, async () => {
-      console.log(`\n${sig} received, shutting down...`);
-      await server.stop();
-      process.exit(0);
-    });
+  if (opts.task) {
+    if (!opts.ai) {
+      console.error('Error: --task needs an AI provider (set AI_BASE_URL and AI_MODEL, or pass --ai-config).');
+      await shutdown(2);
+      return 2;
+    }
+    if (c.confirmActions.length && !c.confirmActions.includes('none')) {
+      console.log(`[ai-browser-control] approve gated actions at ${server.monitorUrl}`);
+    }
+    const result = await server.controller.runTask(opts.task);
+    console.log(`\n${result.ok ? 'DONE' : 'FAILED'} after ${result.steps.length} step(s): ${result.summary}`);
+    await shutdown(result.ok ? 0 : 1);
+  } else {
+    console.log('[ai-browser-control] ready. Press Ctrl+C to stop.');
   }
+  return -1; // keep running
 }
 
-main().catch((err) => {
-  console.error('Fatal:', err);
-  process.exit(1);
-});
+main().then(
+  (code) => {
+    if (code >= 0) process.exit(code);
+  },
+  (err) => {
+    console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  },
+);

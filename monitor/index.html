@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="dark light" />
+<title>AI Browser Control — Monitor</title>
+<style>
+  :root {
+    --bg: #0c1320; --panel: #131d2d; --panel-2: #0f1827; --line: #243349;
+    --text: #e8eef6; --muted: #93a3b8; --accent: #73e0bd; --accent-ink: #0d2a22;
+    --ok: #4ade80; --warn: #fbbf24; --bad: #f87171;
+    --radius: 12px;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f4f6fa; --panel: #ffffff; --panel-2: #f7f9fc; --line: #dbe2ec;
+      --text: #142033; --muted: #5b6b80; --accent: #0f9f7a; --accent-ink: #ffffff;
+      --ok: #15803d; --warn: #b45309; --bad: #dc2626;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-size: 14px; }
+  header {
+    display: flex; align-items: center; gap: 12px; padding: 12px 20px;
+    border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2;
+  }
+  .brand { font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
+  .pill { white-space: nowrap; }
+  #policy { text-align: right; }
+  @media (max-width: 700px) { #policy { display: none; } header { padding: 10px 16px; flex-wrap: wrap; } }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+    border: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.on { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+  .dot.off { background: var(--bad); }
+  .spacer { flex: 1; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; align-items: start; gap: 16px; padding: 16px 20px; max-width: 1500px; margin: 0 auto; }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; padding: 12px 16px; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+  .panel h2 { margin: 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .panel-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .panel-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .urlbar { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  .urlbar input { flex: 1; min-width: 0; }
+  .view { background: var(--panel-2); border-radius: 0 0 var(--radius) var(--radius); min-height: 320px;
+    display: grid; place-items: center; overflow: hidden; }
+  .view img { width: 100%; height: auto; display: block; }
+  .view .empty { color: var(--muted); padding: 40px; text-align: center; }
+  .title { padding: 8px 12px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  input, select, textarea {
+    font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px 10px; width: 100%;
+  }
+  textarea { resize: vertical; min-height: 64px; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  button {
+    font: inherit; font-weight: 600; border-radius: 8px; padding: 8px 14px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--panel-2); color: var(--text); white-space: nowrap;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  button.approve { background: var(--ok); border-color: var(--ok); color: #05210f; }
+  button.deny { color: var(--bad); border-color: var(--bad); background: transparent; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  .hint { font-size: 12px; color: var(--muted); }
+  .approval { border: 1px solid var(--warn); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px;
+    background: color-mix(in srgb, var(--warn) 8%, transparent); }
+  .approval .what { font-family: ui-monospace, Consolas, monospace; font-size: 13px; word-break: break-word; }
+  .approval .why { font-size: 12px; color: var(--muted); }
+  .approval .left { font-size: 11px; color: var(--muted); }
+  .badge { min-width: 20px; padding: 1px 7px; border-radius: 999px; background: var(--warn); color: #241600; font-size: 11px; font-weight: 700; text-align: center; }
+  .badge[hidden] { display: none; }
+  #log { list-style: none; margin: 0; padding: 0; max-height: 340px; overflow: auto; font-size: 12.5px; }
+  #log li { padding: 6px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 56px 1fr; gap: 8px; }
+  #log li:last-child { border-bottom: 0; }
+  #log time { color: var(--muted); font-variant-numeric: tabular-nums; }
+  #log .ok { color: var(--ok); } #log .bad { color: var(--bad); } #log .warn { color: var(--warn); }
+  .mono { font-family: ui-monospace, Consolas, monospace; }
+  #taskStatus { font-size: 13px; min-height: 1.2em; word-break: break-word; }
+  #result { font-family: ui-monospace, Consolas, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-word;
+    max-height: 200px; overflow: auto; color: var(--muted); margin: 0; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">AI Browser Control</span>
+  <span class="pill"><span class="dot" id="connDot"></span><span id="connText">connecting…</span></span>
+  <span class="pill" id="aiPill">AI: …</span>
+  <span class="spacer"></span>
+  <span class="hint" id="policy"></span>
+</header>
+
+<main>
+  <section class="panel" aria-label="Live tab">
+    <form class="urlbar" id="navForm">
+      <label class="sr-only" for="navUrl">URL</label>
+      <input id="navUrl" placeholder="https://example.com" autocomplete="off" />
+      <button type="submit">Go</button>
+      <button type="button" id="btnBack" title="Back">←</button>
+      <button type="button" id="btnShot" title="Refresh view">⟳</button>
+    </form>
+    <div class="view" id="view"><div class="empty" id="viewEmpty">Waiting for the AI-managed tab…</div><img id="shot" alt="Live view of the AI-managed tab" hidden /></div>
+    <div class="title" id="pageTitle">—</div>
+  </section>
+
+  <div class="side">
+    <section class="panel" aria-labelledby="hApprovals">
+      <div class="panel-head"><h2 id="hApprovals">Approvals</h2><span class="badge" id="pendingCount" hidden>0</span></div>
+      <div class="panel-body" id="approvals"><div class="hint" id="noApprovals">Nothing waiting. Gated actions appear here.</div></div>
+    </section>
+
+    <section class="panel" aria-labelledby="hTask">
+      <div class="panel-head"><h2 id="hTask">AI task</h2></div>
+      <form class="panel-body" id="taskForm">
+        <label class="sr-only" for="taskText">Task</label>
+        <textarea id="taskText" placeholder="e.g. Search Wikipedia for &quot;Chrome DevTools Protocol&quot; and tell me when it was released"></textarea>
+        <div class="row">
+          <button type="submit" class="primary" id="btnRun">Run task</button>
+          <button type="button" id="btnStop" disabled>Stop</button>
+        </div>
+        <div id="taskStatus" class="hint" role="status" aria-live="polite"></div>
+      </form>
+    </section>
+
+    <section class="panel" aria-labelledby="hManual">
+      <div class="panel-head"><h2 id="hManual">Manual action</h2></div>
+      <form class="panel-body" id="actForm">
+        <div class="row">
+          <label class="sr-only" for="actType">Action type</label>
+          <select id="actType">
+            <option value="click">click</option>
+            <option value="type">type</option>
+            <option value="press">press</option>
+            <option value="scroll">scroll</option>
+            <option value="getState">getState</option>
+            <option value="wait">wait</option>
+          </select>
+        </div>
+        <input id="actA" autocomplete="off" />
+        <input id="actB" autocomplete="off" hidden />
+        <button type="submit">Send action</button>
+        <pre id="result"></pre>
+      </form>
+    </section>
+
+    <section class="panel" aria-labelledby="hLog">
+      <div class="panel-head"><h2 id="hLog">Activity</h2></div>
+      <div class="panel-body"><ul id="log" aria-live="polite"></ul></div>
+    </section>
+  </div>
+</main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const state = { running: false, pending: new Map(), taskRunning: false, hasAI: false, timeout: 300000 };
+
+  function describe(a) {
+    if (!a) return '';
+    switch (a.type) {
+      case 'navigate': return 'navigate ' + a.url;
+      case 'click': return 'click ' + a.selector;
+      case 'type': return 'type ' + JSON.stringify(a.text) + ' into ' + a.selector;
+      case 'press': return 'press ' + a.key;
+      case 'scroll': return 'scroll ' + (a.direction || 'down');
+      case 'wait': return 'wait ' + (a.ms ?? 1000) + 'ms';
+      case 'done': return 'done' + (a.text ? ': ' + a.text : '');
+      default: return a.type;
+    }
+  }
+
+  async function api(path, body) {
+    const res = await fetch(path, {
+      method: body ? 'POST' : 'GET',
+      headers: body ? { 'Content-Type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const json = await res.json().catch(() => ({ ok: false, error: 'HTTP ' + res.status }));
+    if (!res.ok && json.ok === undefined) json.ok = false;
+    return json;
+  }
+
+  // ---------- log ----------
+  function addLog(text, cls, t) {
+    const li = document.createElement('li');
+    const time = document.createElement('time');
+    time.textContent = new Date(t || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }).slice(0, 8);
+    const span = document.createElement('span');
+    span.textContent = text;
+    if (cls) span.className = cls;
+    li.append(time, span);
+    const log = $('log');
+    log.prepend(li);
+    while (log.children.length > 150) log.lastChild.remove();
+  }
+
+  function logEvent(m) {
+    if (m.kind === 'status') addLog(m.text, '', m.t);
+    else if (m.kind === 'action') addLog(describe(m.action) + (m.result.ok ? '' : ' — ' + m.result.error), m.result.ok ? 'ok' : 'bad', m.t);
+    else if (m.kind === 'confirm') addLog('Waiting for approval: ' + describe(m.action), 'warn', m.t);
+    else if (m.kind === 'resolved') addLog(m.approved ? 'Approved' : 'Denied / expired', m.approved ? 'ok' : 'bad', m.t);
+    else if (m.kind === 'task' && m.state === 'started') addLog('Task: ' + m.task, '', m.t);
+    else if (m.kind === 'task' && m.state === 'done') addLog('Task done: ' + m.summary, 'ok', m.t);
+    else if (m.kind === 'task' && m.state === 'failed') addLog('Task stopped: ' + m.summary, 'bad', m.t);
+  }
+
+  // ---------- approvals ----------
+  function renderApprovals() {
+    const box = $('approvals');
+    box.querySelectorAll('.approval').forEach((n) => n.remove());
+    $('noApprovals').hidden = state.pending.size > 0;
+    $('pendingCount').hidden = state.pending.size === 0;
+    $('pendingCount').textContent = String(state.pending.size);
+    document.title = (state.pending.size ? '(' + state.pending.size + ') ' : '') + 'AI Browser Control — Monitor';
+    for (const p of state.pending.values()) {
+      const card = document.createElement('div');
+      card.className = 'approval';
+      const what = document.createElement('div');
+      what.className = 'what';
+      what.textContent = describe(p.action);
+      card.append(what);
+      if (p.action.reason) {
+        const why = document.createElement('div');
+        why.className = 'why';
+        why.textContent = 'Reason: ' + p.action.reason;
+        card.append(why);
+      }
+      const left = document.createElement('div');
+      left.className = 'left';
+      left.dataset.deadline = String(p.timestamp + state.timeout);
+      card.append(left);
+      const row = document.createElement('div');
+      row.className = 'row';
+      const yes = document.createElement('button');
+      yes.className = 'approve'; yes.type = 'button'; yes.textContent = 'Approve';
+      const no = document.createElement('button');
+      no.className = 'deny'; no.type = 'button'; no.textContent = 'Deny';
+      const answer = async (approved) => {
+        yes.disabled = no.disabled = true;
+        const r = await api('/api/confirm', { requestId: p.requestId, approved });
+        if (!r.ok) { state.pending.delete(p.requestId); renderApprovals(); }
+      };
+      yes.onclick = () => answer(true);
+      no.onclick = () => answer(false);
+      row.append(yes, no);
+      card.append(row);
+      box.append(card);
+    }
+    tickDeadlines();
+  }
+  function tickDeadlines() {
+    document.querySelectorAll('.approval .left').forEach((el) => {
+      const s = Math.max(0, Math.round((Number(el.dataset.deadline) - Date.now()) / 1000));
+      el.textContent = 'Auto-deny in ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    });
+  }
+  setInterval(tickDeadlines, 1000);
+
+  // ---------- task ----------
+  function renderTask(m) {
+    const st = $('taskStatus');
+    if (m) {
+      if (m.state === 'started') st.textContent = 'Started…';
+      else if (m.state === 'thinking') st.textContent = 'Step ' + m.step + ': thinking…';
+      else if (m.state === 'acting') st.textContent = 'Step ' + m.step + ': ' + describe(m.action);
+      else if (m.state === 'step') st.textContent = 'Step ' + m.step + ': ' + describe(m.action) + (m.result.ok ? ' ✓' : ' ✗ ' + m.result.error);
+      else if (m.state === 'done') st.textContent = '✓ ' + m.summary;
+      else if (m.state === 'failed') st.textContent = '✗ ' + m.summary;
+      st.style.color = m.state === 'done' ? 'var(--ok)' : m.state === 'failed' ? 'var(--bad)' : '';
+      state.taskRunning = !['done', 'failed'].includes(m.state);
+    }
+    $('btnRun').disabled = state.taskRunning || !state.hasAI || !state.running;
+    $('btnStop').disabled = !state.taskRunning;
+    if (!state.hasAI) { st.textContent = 'No AI model configured — set AI_BASE_URL and AI_MODEL, then restart. Manual actions still work.'; st.style.color = ''; }
+  }
+
+  $('taskForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const task = $('taskText').value.trim();
+    if (!task) { $('taskText').focus(); return; }
+    $('btnRun').disabled = true;
+    const r = await api('/api/task', { task });
+    if (!r.ok) { $('taskStatus').textContent = r.error; $('taskStatus').style.color = 'var(--bad)'; renderTask(); }
+  };
+  $('btnStop').onclick = () => api('/api/task/stop', {});
+
+  // ---------- manual actions ----------
+  const FIELDS = {
+    click: ['selector', 'CSS selector, e.g. button[type=submit]'],
+    type: ['selector', 'CSS selector of the field', 'text', 'Text to type (replaces current value)'],
+    press: ['key', 'Enter, Tab, Escape, ArrowDown, a…'],
+    scroll: ['direction', 'down or up'],
+    getState: [],
+    wait: ['ms', 'Milliseconds, e.g. 1000'],
+  };
+  function syncFields() {
+    const f = FIELDS[$('actType').value];
+    $('actA').hidden = !f[0]; $('actA').placeholder = f[1] || ''; $('actA').setAttribute('aria-label', f[0] || '');
+    $('actB').hidden = !f[2]; $('actB').placeholder = f[3] || ''; $('actB').setAttribute('aria-label', f[2] || '');
+  }
+  $('actType').onchange = syncFields;
+  syncFields();
+
+  async function runAction(action) {
+    $('result').textContent = 'Running ' + describe(action) + '…';
+    const r = await api('/api/action', { action });
+    if (r.ok && action.type === 'getState' && r.data) {
+      const d = r.data;
+      $('result').textContent = d.title + '\n' + d.url + '\n\n' + d.elements.map((e) => e.selector + '  ' + e.tag + '  ' + e.text).join('\n');
+    } else {
+      $('result').textContent = r.ok ? 'OK' + (r.url ? ' — ' + r.url : '') : 'Error: ' + r.error;
+    }
+    return r;
+  }
+  $('actForm').onsubmit = (e) => {
+    e.preventDefault();
+    const type = $('actType').value;
+    const f = FIELDS[type];
+    const action = { type };
+    if (f[0]) action[f[0]] = f[0] === 'ms' ? Number($('actA').value || 1000) : $('actA').value.trim();
+    if (f[2]) action[f[2]] = $('actB').value;
+    runAction(action);
+  };
+  $('navForm').onsubmit = (e) => {
+    e.preventDefault();
+    const url = $('navUrl').value.trim();
+    if (url) runAction({ type: 'navigate', url });
+  };
+  $('btnBack').onclick = () => runAction({ type: 'back' });
+  $('btnShot').onclick = async () => {
+    const r = await api('/api/action', { action: { type: 'screenshot' } });
+    if (r.ok) showFrame({ data: r.data, mime: 'image/png', url: r.url, title: r.title });
+  };
+
+  // ---------- live view ----------
+  function showFrame(f) {
+    if (!f.data) return;
+    $('shot').src = 'data:' + (f.mime || 'image/jpeg') + ';base64,' + f.data;
+    $('shot').hidden = false;
+    $('viewEmpty').hidden = true;
+    if (document.activeElement !== $('navUrl')) $('navUrl').value = f.url || '';
+    $('pageTitle').textContent = f.title || f.url || '—';
+  }
+
+  function applySnapshot(s) {
+    state.running = s.running;
+    state.hasAI = s.hasAI;
+    state.taskRunning = s.taskRunning;
+    state.pending = new Map((s.pending || []).map((p) => [p.requestId, p]));
+    $('connDot').className = 'dot ' + (s.running ? 'on' : 'off');
+    $('connText').textContent = s.running ? 'tab connected' : 'browser not connected';
+    $('aiPill').textContent = s.hasAI ? 'AI: ready' : 'AI: not configured';
+    if (s.config) {
+      state.timeout = s.config.confirmTimeoutMs || state.timeout;
+      $('policy').textContent = 'Allowed: ' + s.config.allowedUrls.join(', ') + ' · Approval: ' + (s.config.confirmActions.join(', ') || 'none');
+    }
+    if (s.session && !$('shot').src) $('pageTitle').textContent = s.session.title || s.session.url;
+    if (!s.running) { $('viewEmpty').hidden = false; $('viewEmpty').textContent = 'The AI-managed tab is not connected. Restart the host.'; }
+    renderApprovals();
+    renderTask(s.taskRunning ? s.task : null);
+  }
+
+  // ---------- events ----------
+  function connect() {
+    const es = new EventSource('/api/events');
+    es.onmessage = (ev) => {
+      const m = JSON.parse(ev.data);
+      switch (m.kind) {
+        case 'hello':
+          $('log').replaceChildren();
+          (m.log || []).forEach(logEvent);
+          applySnapshot(m);
+          break;
+        case 'frame': showFrame(m); break;
+        case 'confirm':
+          state.pending.set(m.requestId, { requestId: m.requestId, action: m.action, timestamp: Date.now() });
+          renderApprovals(); logEvent(m);
+          break;
+        case 'resolved':
+          state.pending.delete(m.requestId); renderApprovals(); logEvent(m);
+          break;
+        case 'task': renderTask(m); logEvent(m); break;
+        case 'status':
+          logEvent(m);
+          api('/api/state').then(applySnapshot).catch(() => {});
+          break;
+        default: logEvent(m);
+      }
+    };
+    es.onopen = () => { $('connText').textContent = state.running ? 'tab connected' : 'connected'; };
+    es.onerror = () => {
+      $('connDot').className = 'dot off';
+      $('connText').textContent = 'host offline — retrying…';
+    };
+  }
+  connect();
+})();
+</script>
+</body>
+</html>

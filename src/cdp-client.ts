@@ -1,264 +1,184 @@
-// Chrome DevTools Protocol client over WebSocket.
+// Minimal Chrome DevTools Protocol client.
 //
-// Connects to a Chrome instance launched with --remote-debugging-port and
-// exposes a small, typed command surface: create an AI-managed tab, navigate,
-// click, type, press keys, screenshot, and read page state.
+// Connects to the browser-level WebSocket of a Chrome started with
+// --remote-debugging-port and speaks CDP with flat sessions: every command can
+// carry a `sessionId`, so one socket drives the browser and any attached tab.
 
 import WebSocket from 'ws';
-import type { AIAction, ActionResult } from './types.js';
 
-export type CDPEventListener = (method: string, params: any) => void;
+export type CDPEventListener = (method: string, params: any, sessionId?: string) => void;
 
 interface PendingCommand {
   resolve: (result: any) => void;
   reject: (err: Error) => void;
+  timer: NodeJS.Timeout;
+  method: string;
+}
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+
+/**
+ * Resolve a CDP endpoint to its browser WebSocket URL.
+ * Accepts `ws://…` (used as is) or an HTTP endpoint such as
+ * `http://127.0.0.1:9222`, which is queried at `/json/version`.
+ */
+export async function resolveBrowserWsUrl(endpoint: string): Promise<string> {
+  if (/^wss?:\/\//i.test(endpoint)) return endpoint;
+  const base = endpoint.replace(/\/+$/, '');
+  let res: Response;
+  try {
+    res = await fetch(`${base}/json/version`, { signal: AbortSignal.timeout(5000) });
+  } catch (err) {
+    throw new Error(
+      `Cannot reach Chrome at ${base}. Start Chrome with --remote-debugging-port ` +
+        `(and a separate --user-data-dir), or run the CLI with --launch. ` +
+        `(${(err as Error).message})`,
+    );
+  }
+  if (!res.ok) throw new Error(`Chrome endpoint ${base}/json/version answered ${res.status}`);
+  const info = (await res.json()) as { webSocketDebuggerUrl?: string };
+  if (!info.webSocketDebuggerUrl) {
+    throw new Error(`Chrome endpoint ${base} did not report a webSocketDebuggerUrl`);
+  }
+  return info.webSocketDebuggerUrl;
 }
 
 export class CDPClient {
   private ws: WebSocket | null = null;
-  private url: string;
   private listeners = new Set<CDPEventListener>();
+  private closeListeners = new Set<() => void>();
   private pending = new Map<number, PendingCommand>();
   private nextId = 1;
-  private connected = false;
-  private connectResolve?: (value: void) => void;
-  private connectReject?: (err: Error) => void;
 
-  constructor(wsUrl: string) {
-    this.url = wsUrl;
+  /** @param endpoint `http://127.0.0.1:9222` or a browser `ws://` URL. */
+  constructor(private endpoint: string, private timeoutMs = DEFAULT_TIMEOUT_MS) {}
+
+  get connected(): boolean {
+    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }
 
-  connect(): Promise<void> {
-    if (this.connected && this.ws) return Promise.resolve();
-    return new Promise((resolve, reject) => {
-      this.connectResolve = resolve;
-      this.connectReject = reject;
-      this.ws = new WebSocket(this.url);
-      this.ws.on('open', () => {
-        this.connected = true;
-        this.connectResolve?.();
+  async connect(): Promise<void> {
+    if (this.connected) return;
+    const url = await resolveBrowserWsUrl(this.endpoint);
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(url, { perMessageDeflate: false, maxPayload: 256 * 1024 * 1024 });
+      ws.once('open', () => {
+        this.ws = ws;
+        resolve();
       });
-      this.ws.on('message', (raw) => this.onMessage(raw as Buffer));
-      this.ws.on('error', (err) => {
-        this.connectReject?.(err);
-      });
-      this.ws.on('close', () => {
-        this.connected = false;
+      ws.once('error', reject);
+      ws.on('message', (raw) => this.onMessage(raw.toString()));
+      ws.on('close', () => {
         this.ws = null;
+        this.failAll(new Error('CDP connection closed'));
+        for (const fn of this.closeListeners) fn();
       });
     });
   }
 
-  private onMessage(raw: Buffer): void {
+  private onMessage(raw: string): void {
     let msg: any;
     try {
-      msg = JSON.parse(raw.toString());
+      msg = JSON.parse(raw);
     } catch {
       return;
     }
 
-    // Incoming event (no id) -> fan out to listeners.
-    if (msg.id === undefined && msg.method) {
-      for (const fn of this.listeners) fn(msg.method, msg.params);
+    if (msg.id === undefined) {
+      if (msg.method) {
+        for (const fn of this.listeners) {
+          try {
+            fn(msg.method, msg.params, msg.sessionId);
+          } catch {
+            // A faulty listener must not break the protocol loop.
+          }
+        }
+      }
       return;
     }
 
-    // Response to a command we sent.
-    const id = msg.id;
-    const pending = this.pending.get(id);
+    const pending = this.pending.get(msg.id);
     if (!pending) return;
-    this.pending.delete(id);
+    this.pending.delete(msg.id);
+    clearTimeout(pending.timer);
     if (msg.error) {
-      pending.reject(new Error(msg.error.message || String(msg.error)));
+      pending.reject(new Error(`${pending.method}: ${msg.error.message || JSON.stringify(msg.error)}`));
     } else {
-      pending.resolve(msg.result);
+      pending.resolve(msg.result ?? {});
     }
   }
 
-  on(eventListener: CDPEventListener): void {
-    this.listeners.add(eventListener);
+  private failAll(err: Error): void {
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(err);
+    }
+    this.pending.clear();
   }
 
-  off(eventListener: CDPEventListener): void {
-    this.listeners.delete(eventListener);
+  on(listener: CDPEventListener): void {
+    this.listeners.add(listener);
   }
 
-  private send(method: string, params: any = {}): Promise<any> {
-    if (!this.connected || !this.ws) {
+  off(listener: CDPEventListener): void {
+    this.listeners.delete(listener);
+  }
+
+  onClose(listener: () => void): void {
+    this.closeListeners.add(listener);
+  }
+
+  /** Send a CDP command. Pass `sessionId` to target an attached tab. */
+  send<T = any>(method: string, params: Record<string, any> = {}, sessionId?: string): Promise<T> {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       return Promise.reject(new Error('CDP not connected'));
     }
     const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      try {
-        this.ws!.send(JSON.stringify({ id, method, params }));
-      } catch (err) {
+    const payload: Record<string, any> = { id, method, params };
+    if (sessionId) payload.sessionId = sessionId;
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(err as Error);
-      }
+        reject(new Error(`${method}: timed out after ${this.timeoutMs}ms`));
+      }, this.timeoutMs);
+      this.pending.set(id, { resolve, reject, timer, method });
+      this.ws!.send(JSON.stringify(payload), (err) => {
+        if (err) {
+          clearTimeout(timer);
+          this.pending.delete(id);
+          reject(err);
+        }
+      });
+    });
+  }
+
+  /** Resolve on the next matching event, or reject after `timeoutMs`. */
+  waitForEvent(
+    method: string,
+    sessionId: string | undefined,
+    timeoutMs: number,
+    predicate: (params: any) => boolean = () => true,
+  ): Promise<any> {
+    return new Promise((resolve, reject) => {
+      const listener: CDPEventListener = (m, params, sid) => {
+        if (m !== method || (sessionId && sid !== sessionId) || !predicate(params)) return;
+        clearTimeout(timer);
+        this.off(listener);
+        resolve(params);
+      };
+      const timer = setTimeout(() => {
+        this.off(listener);
+        reject(new Error(`Timed out waiting for ${method}`));
+      }, timeoutMs);
+      this.on(listener);
     });
   }
 
   close(): void {
+    this.failAll(new Error('CDP client closed'));
     if (this.ws) {
       this.ws.close();
       this.ws = null;
     }
-    this.connected = false;
-  }
-
-  // ---------- typed CDP surface ----------
-
-  async getTargets(): Promise<any[]> {
-    const result = await this.send('Target.getTargets');
-    return result.targetInfos || [];
-  }
-
-  async createTab(url: string = 'about:blank'): Promise<{ targetId: string }> {
-    return this.send('Target.createTarget', { url, newWindow: false });
-  }
-
-  async attachToTarget(targetId: string): Promise<{ sessionId: string }> {
-    return this.send('Target.attachToTarget', { targetId, flatten: true });
-  }
-
-  async activateTarget(targetId: string): Promise<void> {
-    await this.send('Target.activateTarget', { targetId });
-  }
-
-  async closeTarget(targetId: string): Promise<void> {
-    await this.send('Target.closeTarget', { targetId });
-  }
-
-  // Session-scoped commands (require a sessionId from attachToTarget).
-  async sendSession(sessionId: string, method: string, params: any = {}): Promise<any> {
-    return this.send('Target.dispatchMessageToSession', { sessionId, message: JSON.stringify({ id: 0, method, params }) });
-  }
-
-  async navigate(sessionId: string, url: string): Promise<any> {
-    return this.sendSession(sessionId, 'Page.navigate', { url });
-  }
-
-  async getFrameTree(sessionId: string): Promise<any> {
-    return this.sendSession(sessionId, 'Page.getFrameTree');
-  }
-
-  async click(sessionId: string, selector: string): Promise<any> {
-    // Resolve selector to a DOM node, then dispatch click.
-    const node = await this.resolveSelector(sessionId, selector);
-    if (!node) throw new Error(`Selector not found: ${selector}`);
-    const { backendNodeId } = node;
-    const box = await this.sendSession(sessionId, 'DOM.getContentQuads', { backendNodeId });
-    const quads = box.quads || [];
-    if (quads.length === 0) throw new Error(`No layout quads for ${selector}`);
-    const q = quads[0];
-    const cx = (q[0] + q[2] + q[4] + q[6]) / 4;
-    const cy = (q[1] + q[3] + q[5] + q[7]) / 4;
-    await this.sendSession(sessionId, 'Input.dispatchMouseEvent', {
-      type: 'mousePressed',
-      x: cx,
-      y: cy,
-      button: 'left',
-      clickCount: 1,
-    });
-    await this.sendSession(sessionId, 'Input.dispatchMouseEvent', {
-      type: 'mouseReleased',
-      x: cx,
-      y: cy,
-      button: 'left',
-      clickCount: 1,
-    });
-    return { x: cx, y: cy };
-  }
-
-  async typeText(sessionId: string, selector: string, text: string): Promise<any> {
-    const node = await this.resolveSelector(sessionId, selector);
-    if (!node) throw new Error(`Selector not found: ${selector}`);
-    await this.sendSession(sessionId, 'DOM.focus', { nodeId: node.nodeId });
-    await this.sendSession(sessionId, 'Input.dispatchKeyEvent', {
-      type: 'keyDown',
-      windowsVirtualKeyCode: 0,
-      nativeVirtualKeyCode: 0,
-      text,
-      unmodifiedText: text,
-    });
-    for (let i = 0; i < text.length; i++) {
-      await this.sendSession(sessionId, 'Input.dispatchKeyEvent', {
-        type: 'char',
-        windowsVirtualKeyCode: 0,
-        nativeVirtualKeyCode: 0,
-        text: text[i],
-        unmodifiedText: text[i],
-      });
-    }
-    return { text };
-  }
-
-  async pressKey(sessionId: string, key: string): Promise<any> {
-    await this.sendSession(sessionId, 'Input.dispatchKeyEvent', {
-      type: 'keyDown',
-      windowsVirtualKeyCode: 0,
-      nativeVirtualKeyCode: 0,
-      key,
-      unmodifiedText: key.length === 1 ? key : '',
-    });
-    await this.sendSession(sessionId, 'Input.dispatchKeyEvent', {
-      type: 'keyUp',
-      windowsVirtualKeyCode: 0,
-      nativeVirtualKeyCode: 0,
-      key,
-      unmodifiedText: key.length === 1 ? key : '',
-    });
-    return { key };
-  }
-
-  async screenshot(sessionId: string): Promise<string> {
-    const result = await this.sendSession(sessionId, 'Page.captureScreenshot', {
-      format: 'png',
-      quality: 80,
-    });
-    return result.data as string;
-  }
-
-  async getState(sessionId: string): Promise<{ url: string; title: string; text: string }> {
-    const [page, tree] = await Promise.all([
-      this.sendSession(sessionId, 'Page.getNavigationHistory'),
-      this.sendSession(sessionId, 'DOM.getDocument', { depth: -1, pierce: true }),
-    ]);
-    let title = '';
-    let url = '';
-    try {
-      const entries = (page.entries || []) as any[];
-      const current = entries.find((e: any) => e.current) || entries[entries.length - 1];
-      url = current?.url || '';
-      title = current?.title || '';
-    } catch {}
-    const root = tree.root || {};
-    const text = this.extractText(root) || '';
-    return { url, title, text: text.slice(0, 20000) };
-  }
-
-  private async resolveSelector(sessionId: string, selector: string): Promise<any> {
-    const doc = await this.sendSession(sessionId, 'DOM.getDocument', {
-      depth: 0,
-      pierce: false,
-    });
-    const root = doc.root || doc;
-    if (!root) return null;
-    const res = await this.sendSession(sessionId, 'DOM.querySelector', {
-      nodeId: root.nodeId,
-      selector,
-    });
-    return res.node || null;
-  }
-
-  private extractText(node: any, out: string[] = []): string {
-    if (!node) return '';
-    if (node.nodeType === 3 && node.nodeValue) out.push(node.nodeValue);
-    if (node.nodeType === 1 && node.localName === 'BR') out.push('\n');
-    if (node.children) {
-      for (const child of node.children) this.extractText(child, out);
-    }
-    return out.join('').replace(/\s+/g, ' ').trim();
   }
 }

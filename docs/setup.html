@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#101827" />
-    <meta name="description" content="Setup guide for AI Browser Control: Chrome flags, local host, AI provider, Chrome extension, URL allow-list." />
+    <meta name="description" content="Setup guide for AI Browser Control: install, choose a model, Chrome, allow-list, approvals, and the Chrome extension." />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <title>Setup — AI Browser Control</title>
     <link rel="stylesheet" href="./site.css" />
@@ -15,6 +15,7 @@
         <a class="brand" href="./">AI Browser Control</a>
         <div class="nav-links">
           <a href="./">Home</a>
+          <a href="./setup.html" aria-current="page">Setup</a>
           <a href="./usage.html">Usage</a>
           <a href="./monitor.html">Monitor</a>
           <a href="https://github.com/PyMite6941/ai-browser-control">GitHub</a>
@@ -28,72 +29,93 @@
 
       <section>
         <h2>1. Install</h2>
-        <pre>npm install -g ai-browser-control</pre>
-        <p>Or run from source: <code>npm install && npm run build && npm run start</code></p>
+        <p>Requires Node.js 20 or newer and Chrome, Chromium or Microsoft Edge.</p>
+        <pre>npm install -g @ai-clyde/ai-browser-control</pre>
+        <p>From source: <code>git clone</code> the repo, then <code>npm install</code> (which also builds) and <code>npm start</code>.</p>
       </section>
 
       <section>
-        <h2>2. Launch Chrome with remote debugging</h2>
-        <p>The local host controls Chrome through the Chrome DevTools Protocol (CDP). Start Chrome with a debugging port:</p>
-        <pre>chrome --remote-debugging-port=9222 --user-data-dir=/tmp/ai-chrome-profile</pre>
-        <p class="tip">Use a dedicated <code>--user-data-dir</code> so your normal profile isn't shared with the AI-controlled tab.</p>
-        <p>Verify CDP is reachable: <code>curl http://localhost:9222/json</code> should return a list of tabs.</p>
-      </section>
-
-      <section>
-        <h2>3. Configure the AI provider</h2>
-        <p>Copy <code>.env.example</code> to <code>.env</code> and set your AI provider. Supported providers: <code>openai</code>, <code>openai-compatible</code>, <code>ollama</code>, <code>lm-studio</code>.</p>
-        <p>Cloud (OpenAI):</p>
+        <h2>2. Choose a model</h2>
+        <p>Any OpenAI-compatible <code>/v1/chat/completions</code> endpoint works. Set it with environment variables or a <code>.env</code> file in the folder you start from (see <code>.env.example</code>). Without a model you can still drive the tab by hand from the monitor or extension.</p>
+        <p><b>Ollama</b> (local, free). Run <code>ollama pull llama3.1</code> first:</p>
+        <pre>AI_PROVIDER=ollama
+AI_BASE_URL=http://localhost:11434/v1
+AI_MODEL=llama3.1</pre>
+        <p><b>LM Studio</b> (local, free). Start its local server and load a model:</p>
+        <pre>AI_PROVIDER=lm-studio
+AI_BASE_URL=http://localhost:1234/v1
+AI_MODEL=your-loaded-model</pre>
+        <p><b>OpenAI</b>:</p>
         <pre>AI_PROVIDER=openai
 AI_BASE_URL=https://api.openai.com/v1
 AI_API_KEY=sk-...
 AI_MODEL=gpt-4o-mini</pre>
-        <p>Local (Ollama — zero API cost):</p>
-        <pre>AI_PROVIDER=ollama
-AI_BASE_URL=http://localhost:11434/v1
-AI_API_KEY=ollama
-AI_MODEL=llama3.1</pre>
-        <p>Local (LM Studio):</p>
-        <pre>AI_PROVIDER=lm-studio
-AI_BASE_URL=http://localhost:1234/v1
-AI_API_KEY=lm-studio
-AI_MODEL=local-model</pre>
+        <p class="tip">Bigger models plan better. Small local models work best on short, concrete tasks. If a reply isn't a valid action, it is sent back to the model once for correction; if it still fails, the task stops rather than guessing.</p>
       </section>
 
       <section>
-        <h2>4. Set the URL allow-list</h2>
-        <p>Restrict which domains the AI may navigate to. Comma-separated; <code>*</code> allows all (not recommended).</p>
-        <pre>ALLOWED_URLS=https://example.com,https://example.org</pre>
+        <h2>3. Chrome</h2>
+        <p>By default you don't need to do anything. If nothing answers on <code>http://127.0.0.1:9222</code>, the CLI launches Chrome (or Chromium or Edge) with remote debugging and a separate profile in <code>~/.ai-browser-control/chrome-profile</code>. Sign-ins you make in that window are kept between runs, and your normal browser profile is never used.</p>
+        <p>To use a Chrome you start yourself, give it a separate profile. Chrome refuses remote debugging on your default profile:</p>
+        <pre>chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.ai-chrome"
+ai-browser-control --no-launch</pre>
+        <p>Set <code>CHROME_PATH</code> if your browser is installed somewhere unusual. Add <code>--headless</code> to run without a window.</p>
+        <p class="tip">The AI works in its own window. If you open another tab on top of it in that same window, Chrome stops painting the AI tab and live screenshots pause until you switch back.</p>
       </section>
 
       <section>
-        <h2>5. Human confirmation gates</h2>
-        <p>Actions that require human approval before running. Comma-separated values: <code>navigate</code>, <code>click</code>, <code>type</code>, <code>submit</code>, <code>download</code>, <code>all</code>.</p>
-        <pre>CONFIRM_ACTIONS=submit,download</pre>
+        <h2>4. Limit where the AI can go</h2>
+        <pre>ALLOWED_URLS=wikipedia.org,https://docs.example.com/api</pre>
+        <table>
+          <thead><tr><th>pattern</th><th>matches</th></tr></thead>
+          <tbody>
+            <tr><td><code>*</code></td><td>every http(s) URL (the default)</td></tr>
+            <tr><td><code>example.com</code></td><td>example.com and all of its subdomains</td></tr>
+            <tr><td><code>*.example.com</code></td><td>subdomains only</td></tr>
+            <tr><td><code>https://example.com/docs</code></td><td>that origin, paths under <code>/docs</code></td></tr>
+          </tbody>
+        </table>
+        <p>Typed URLs are checked first. With anything other than <code>*</code>, every page and frame request is also checked at the network layer, so links, redirects and form posts can't escape the list. <code>javascript:</code>, <code>file:</code>, <code>chrome:</code> and <code>data:</code> URLs are always refused.</p>
       </section>
 
       <section>
-        <h2>6. Start the local host</h2>
+        <h2>5. Choose what needs your approval</h2>
+        <pre>CONFIRM_ACTIONS=submit</pre>
+        <p>Values: <code>navigate</code>, <code>click</code>, <code>type</code>, <code>press</code>, <code>scroll</code>, <code>back</code>, <code>submit</code>, <code>all</code>, <code>none</code>. <code>submit</code> (the default) covers pressing Enter and clicking a form's submit button. Reading the page and screenshots never need approval. Unanswered requests are denied after five minutes.</p>
+      </section>
+
+      <section>
+        <h2>6. Start</h2>
         <pre>ai-browser-control</pre>
-        <p>Output:</p>
-        <pre>[ai-browser-control] host WS on :8765
-[ai-browser-control] monitor HTTP on :8766
-[ai-browser-control] AI-managed tab ready: about:blank</pre>
-        <p>Open the monitor: <a>http://localhost:8766</a></p>
+        <pre>[ai-browser-control] launching Chrome with remote debugging on port 9222…
+[ai-browser-control] Connecting to Chrome…
+[ai-browser-control] AI-managed tab ready.
+[ai-browser-control] monitor:   http://127.0.0.1:8766/
+[ai-browser-control] extension: ws://127.0.0.1:8765
+[ai-browser-control] AI model:  llama3.1 @ http://localhost:11434/v1
+[ai-browser-control] allowed URLs: * | approval needed for: submit
+[ai-browser-control] ready. Press Ctrl+C to stop.</pre>
+        <p>Open the <a href="./monitor.html">monitor</a> at <code>http://127.0.0.1:8766/</code>. Ctrl+C closes the AI window and any Chrome the CLI launched.</p>
       </section>
 
       <section>
-        <h2>7. Load the Chrome extension</h2>
-        <p>The extension lets you drive the AI-controlled tab from Chrome itself, with no sign-in.</p>
+        <h2>7. Optional: the Chrome extension</h2>
+        <p>The extension puts approvals, the live view and task controls in your toolbar.</p>
         <ol>
-          <li>Open <code>chrome://extensions</code>.</li>
-          <li>Enable "Developer mode" (top right).</li>
-          <li>Click "Load unpacked" and select the <code>extension/</code> folder of this repo.</li>
-          <li>Copy the extension ID from the extension card.</li>
-          <li>Set <code>ALLOWED_ORIGIN=chrome-extension://&lt;your-extension-id&gt;</code> in <code>.env</code> and restart the host.</li>
+          <li>Open <code>chrome://extensions</code> and turn on <b>Developer mode</b>.</li>
+          <li>Click <b>Load unpacked</b> and choose the <code>extension/</code> folder: in the repo, or at <code>$(npm root -g)/@ai-clyde/ai-browser-control/extension</code> after a global install.</li>
+          <li>Open the popup. It shows a green dot when it reaches the host, and the toolbar badge counts actions waiting for approval.</li>
+          <li>Optional: copy the ID shown in the popup and set <code>ALLOWED_ORIGIN=chrome-extension://&lt;id&gt;</code> so only your copy can connect.</li>
         </ol>
-        <p class="warning">The extension connects only to <code>localhost</code> on your machine. It does not phone home and does not require an account.</p>
+        <p class="warning">The extension connects only to <code>127.0.0.1</code>. It has no content scripts, reads none of your pages, and needs no account.</p>
       </section>
     </main>
+
+    <footer>
+      <div class="wrap">
+        <span>AI Browser Control · MIT License</span>
+        <span><a href="https://github.com/PyMite6941/ai-browser-control">Source on GitHub</a></span>
+      </div>
+    </footer>
   </body>
 </html>

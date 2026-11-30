@@ -37,6 +37,7 @@ section { padding: 48px 0; border-top: 1px solid var(--line); }
 h2 { margin: 0 0 12px; font-size: 1.7rem; letter-spacing: -.035em; }
 .section-lead { max-width: 670px; margin: 0 0 24px; color: var(--muted); line-height: 1.65; }
 .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .feature { min-width: 0; padding: 20px; border: 1px solid var(--line); border-radius: 10px; background: #131f30; }
 .feature h3 { margin: 0 0 9px; font-size: 1rem; }
 .feature p { margin: 0; color: var(--muted); font-size: .92rem; line-height: 1.6; }
@@ -65,7 +66,7 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
   .nav-links { gap: 13px; font-size: .85rem; }
   main { padding-top: 55px; }
   .docs-main { padding-top: 42px; }
-  .grid { grid-template-columns: minmax(0, 1fr); }
+  .grid, .grid-2 { grid-template-columns: minmax(0, 1fr); }
   .wrap { width: min(100% - 32px, 1080px); }
   .docs-main table { font-size: .88rem; }
 }

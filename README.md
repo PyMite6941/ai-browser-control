@@ -1,176 +1,176 @@
 # AI Browser Control
 
-Project site: [AI Browser Control](https://pymite6941.github.io/ai-browser-control/)
+Project site: [AI Browser Control](https://pymite6941.github.io/ai-browser-control/) · Guides: [Setup](https://pymite6941.github.io/ai-browser-control/setup.html) · [Usage](https://pymite6941.github.io/ai-browser-control/usage.html) · [Monitor](https://pymite6941.github.io/ai-browser-control/monitor.html)
 
-Detailed guides: [Setup](https://pymite6941.github.io/ai-browser-control/setup.html) · [Usage](https://pymite6941.github.io/ai-browser-control/usage.html) · [Monitor](https://pymite6941.github.io/ai-browser-control/monitor.html)
+AI Browser Control lets an AI drive a browser **on your computer, with you watching**. The AI gets its own Chrome window and operates it through the Chrome DevTools Protocol. It can navigate, click, type, press keys, scroll, go back, take screenshots and read the page. It works with any OpenAI-compatible model, including free local ones on Ollama or LM Studio.
 
-AI Browser Control lets an AI drive a browser tab **securely, locally, and without signing in to anything**. It runs a single AI-managed Chrome tab through the Chrome DevTools Protocol — navigate, click, type, press keys, screenshot, and read page state — and works with any OpenAI-compatible endpoint, including local models on Ollama or LM Studio for zero API cost.
-
-A human monitoring dashboard reviews screenshots and page state in real time and can approve or deny actions before they run. A Chrome extension connects directly to the local host on your computer, so you can control your own browser with no accounts, no OAuth, and no cloud relay.
+You follow along in a live dashboard, approve or deny the actions you've marked as sensitive, and can stop a task at any time. A Chrome extension shows the same controls in your toolbar. Nothing needs an account or a cloud relay.
 
 ## Features
 
-- **AI-managed tab** — one Chrome tab fully controlled via CDP.
-- **Any AI model** — OpenAI or any OpenAI-compatible endpoint (Ollama, LM Studio, etc.).
-- **Human in the loop** — monitor dashboard with live screenshots and approve/deny gates.
-- **Chrome extension, no sign-in** — connects to the local host on your machine only.
-- **URL allow-list** — restrict the AI to domains you trust.
-- **npm package** — install `ai-browser-control` as a CLI, library, or host server.
+- **Dedicated AI window.** The AI works in a tab it creates in a separate window. It never touches your other tabs and closes its window when you stop the host.
+- **Agent loop.** Give it a task in plain English. Each step, the model sees the page text plus a numbered list of interactive elements with exact selectors, and picks one action. The loop runs until the model answers `done`, the step budget runs out, or you press Stop.
+- **Any model.** Any `/v1/chat/completions` endpoint works: OpenAI, Ollama, LM Studio, llama.cpp or vLLM. Replies that aren't valid actions are sent back to the model once for correction and are never guessed at.
+- **Human in the loop.** You can require approval for any action type, or for `submit` (Enter and submit buttons). Pending actions show up in the monitor and the extension with Approve and Deny buttons, and are denied automatically after 5 minutes.
+- **URL allow-list.** The allow-list is enforced at the network layer, so it covers links, redirects and form posts as well as typed URLs. `javascript:`, `file:`, `chrome:` and `data:` URLs are always refused.
+- **Locked to your machine.** Both listeners bind to `127.0.0.1`. Web pages can't call the API: the server checks the Host header to block DNS rebinding, sends no CORS headers, requires a same-origin JSON POST, and rejects web origins on the WebSocket.
+- **Starts Chrome for you.** If nothing is listening on the DevTools port, the CLI launches Chrome, Chromium or Edge with its own profile.
 
 ## Quick start
 
 ```bash
-# 1. Install
+# 1. Install (Node 20+)
 npm install -g @ai-clyde/ai-browser-control
 
-# 2. Launch Chrome with remote debugging
-chrome --remote-debugging-port=9222 --user-data-dir=/tmp/ai-chrome-profile
+# 2. Point it at a model. A free local option:
+#    ollama pull llama3.1
+export AI_BASE_URL=http://localhost:11434/v1 AI_MODEL=llama3.1
 
-# 3. Configure your AI provider (copy .env.example to .env)
-# AI_PROVIDER=ollama
-# AI_BASE_URL=http://localhost:11434/v1
-# AI_API_KEY=ollama
-# AI_MODEL=llama3.1
-
-# 4. Start the host
+# 3. Start. Chrome opens in an AI-only window.
 ai-browser-control
 
-# 5. Open the human monitor
-open http://localhost:8766
+# 4. Open the monitor printed in the terminal, type a task, press Run.
+#    http://127.0.0.1:8766/
 ```
 
-## Table of contents
+To run a single task from the terminal and exit:
 
-- [Setup](#setup)
-- [CLI](#cli)
-- [Library API](#library-api)
-- [Host server](#host-server)
-- [Action types](#action-types)
-- [Human confirmation](#human-confirmation)
-- [Local models](#local-models)
-- [Chrome extension](#chrome-extension)
-- [Security](#security)
-- [Publishing to npm](#publishing-to-npm)
-- [Development](#development)
-- [License](#license)
+```bash
+ai-browser-control --task "Search Wikipedia for the Chrome DevTools Protocol and summarise the first paragraph"
+```
 
-## Setup
-
-See the full [setup guide](https://pymite6941.github.io/ai-browser-control/setup.html) for Chrome flags, AI provider config (cloud or local), the URL allow-list, confirmation gates, and loading the Chrome extension.
+On PowerShell, set the variables with `$env:AI_BASE_URL="..."`, or put them in a `.env` file. See [.env.example](./.env.example).
 
 ## CLI
 
+```text
+ai-browser-control [options]
+
+  --port <n>               Extension WebSocket port            (HOST_PORT, default 8765)
+  --monitor-port <n>       Monitor dashboard port              (MONITOR_PORT, default 8766)
+  --bind <host>            Interface to listen on              (BIND_HOST, default 127.0.0.1)
+  --cdp <url>              Chrome DevTools endpoint            (CDP_URL, default http://127.0.0.1:9222)
+  --launch | --no-launch   Always / never start Chrome         (default: only if --cdp is unreachable)
+  --headless               Launch Chrome headless
+  --profile <dir>          Chrome profile for launched Chrome  (CHROME_PROFILE_DIR)
+  --allowed-origin <o>     Extension origin(s) allowed         (ALLOWED_ORIGIN, default chrome-extension://*)
+  --allowed-urls <list>    URL allow-list                      (ALLOWED_URLS, default *)
+  --confirm-actions <list> Actions needing approval            (CONFIRM_ACTIONS, default submit)
+  --max-steps <n>          Step budget per AI task             (MAX_STEPS, default 25)
+  --ai-config <file>       JSON with provider/baseUrl/apiKey/model
+  --task "<text>"          Run one task, print the result, exit (code 0 on success)
+```
+
+A `.env` file in the current directory is loaded automatically.
+
+To use a Chrome you started yourself, launch it with a separate profile (Chrome refuses remote debugging on your default profile):
+
 ```bash
-ai-browser-control
-ai-browser-control --port 8765
-ai-browser-control --monitor-port 8766
-ai-browser-control --allowed-origin chrome-extension://<id>
-ai-browser-control --ai-config ./my-ai.json
+chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.ai-chrome"
 ```
 
-## Library API
+## Actions
+
+| type | fields | effect |
+|------|--------|--------|
+| `navigate` | `url` | Open a URL (allow-list checked; `https://` added if missing). |
+| `click` | `selector` | Scroll the element into view and click its centre with real mouse events. |
+| `type` | `selector`, `text`, `clear?` | Focus the field and insert text. Replaces the current value unless `clear: false`. |
+| `press` | `key` | `Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, arrows, `Home`, `End`, `PageUp`, `PageDown`, `Space`, or one character. |
+| `scroll` | `direction` | `down` (default) or `up`, by most of a screen. |
+| `back` | — | Go back in history. |
+| `screenshot` | — | `data` is a base64 PNG. |
+| `getState` | — | `data` is `{ url, title, text, elements[] }`. |
+| `wait` | `ms` | Pause (at most 30 s). |
+| `done` | `text` | Ends an AI task with an answer. |
+
+Every action resolves to `{ ok, url, title, data?, error?, requestId? }`.
+
+## Library
 
 ```ts
-import { BrowserController } from 'ai-browser-control';
+import { BrowserController, HostServer, launchChrome } from '@ai-clyde/ai-browser-control';
 
-const controller = new BrowserController('http://localhost:9222', {
-  port: 8765,
-  monitorPort: 8766,
-  allowedOrigin: '*',
-  allowedUrls: ['*'],
-  confirmActions: [],
+const chrome = await launchChrome({ port: 9222, headless: true });
+const browser = new BrowserController(chrome.endpoint, {
+  allowedUrls: ['wikipedia.org'],
+  confirmActions: [],          // or ['submit'], ['all'], …
 });
-await controller.start();
+await browser.start();
 
-await controller.execute({ type: 'navigate', url: 'https://example.com' });
-await controller.execute({ type: 'click', selector: 'button.submit' });
-await controller.execute({ type: 'screenshot' });
+await browser.execute({ type: 'navigate', url: 'https://en.wikipedia.org' });
+const state = await browser.getPageState();   // text + elements with selectors
+await browser.execute({ type: 'type', selector: 'input[name=search]', text: 'Ada Lovelace' });
+await browser.execute({ type: 'press', key: 'Enter' });
 
-await controller.stop();
+// Let a model do it instead:
+browser.setAIConfig({ provider: 'ollama', baseUrl: 'http://localhost:11434/v1', apiKey: '', model: 'llama3.1' });
+const result = await browser.runTask('Find when Ada Lovelace was born');
+console.log(result.ok, result.summary);
+
+await browser.stop();
+await chrome.kill();
 ```
 
-The package also exports `HostServer` (for the Chrome extension) and `CDPClient` (raw Chrome DevTools Protocol client).
+Gated actions emit `confirm` (`{ requestId, action }`) and wait. Answer with `browser.respond(requestId, true | false)`. Other events are `status`, `action`, `frame` (live JPEG), `resolved` and `task`. You can plug in any model by passing an object with a `propose({ task, state, history })` method to `setProvider`.
 
-## Host server
-
-The host server runs on your computer and exposes:
-- WebSocket on `HOST_PORT` (default 8765) — the Chrome extension connects here.
-- HTTP on `MONITOR_PORT` (default 8766) — the human monitoring dashboard.
+`HostServer` wraps a controller with the monitor and extension endpoints. It is what the CLI runs:
 
 ```ts
-import { HostServer } from 'ai-browser-control';
-
-const server = new HostServer({
-  port: 8765,
-  monitorPort: 8766,
-  allowedOrigin: 'chrome-extension://YOUR_EXTENSION_ID',
-  allowedUrls: ['https://example.com'],
-  confirmActions: ['submit', 'download'],
-});
-
-server.setAIConfig({
-  provider: 'openai-compatible',
-  baseUrl: 'http://localhost:11434/v1',
-  apiKey: 'ollama',
-  model: 'llama3.1',
-});
-
-await server.start();
+const host = new HostServer({ port: 8765, monitorPort: 8766, allowedOrigin: 'chrome-extension://*', allowedUrls: ['*'], confirmActions: ['submit'] });
+host.setAIConfig({ provider: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: process.env.OPENAI_API_KEY!, model: 'gpt-4o-mini' });
+await host.start();
 ```
 
-## Action types
+## HTTP API
 
-| type | fields | description |
-|------|--------|-------------|
-| `navigate` | `url` | Open a URL (allow-list checked). |
-| `click` | `selector` | Click a CSS selector. |
-| `type` | `selector`, `text` | Focus an element and type text. |
-| `press` | `key` | Press a key (Enter, Tab, Escape, …). |
-| `screenshot` | — | Capture the tab as base64 PNG. |
-| `getState` | — | Return URL, title, visible text. |
-| `wait` | `ms` | Pause before the next action. |
+The monitor uses these endpoints, and so can your scripts. POST bodies must be JSON with `Content-Type: application/json`.
 
-## Human confirmation
+| method | path | body / result |
+|--------|------|---------------|
+| GET | `/api/state` | running, session, pending approvals, AI status, policy |
+| GET | `/api/events` | Server-Sent Events: `hello`, `status`, `action`, `frame`, `confirm`, `resolved`, `task` |
+| GET | `/api/pending` | pending approvals |
+| POST | `/api/action` | `{ action }` → action result (waits for approval if gated) |
+| POST | `/api/confirm` | `{ requestId, approved }` |
+| POST | `/api/task` | `{ task, maxSteps? }` → `202`; progress arrives as `task` events |
+| POST | `/api/task/stop` | stop the running task |
+| POST | `/api/propose` | `{ instruction }` → the model's next action, without running it |
 
-When `CONFIRM_ACTIONS` includes an action type, the controller pauses and emits a `confirm` event. The monitor dashboard and Chrome extension show the pending action with Approve / Deny. Approved actions are re-submitted and run; denied ones are discarded. Confirmations time out after five minutes.
-
-## Local models
-
-Any OpenAI-compatible endpoint works, including local models with zero API cost:
-
-- Ollama: `http://localhost:11434/v1`, model `llama3.1`
-- LM Studio: `http://localhost:1234/v1`, any loaded model
-
-Small local models may struggle to emit valid JSON actions; on parse failure the controller falls back to `getState` rather than acting blindly.
+The extension WebSocket accepts `{ id, kind }` messages with the same operations: `state`, `action`, `screenshot`, `task`, `stopTask`, `confirm`, `deny`, `propose` and `ping`. Each reply echoes `id`, and broadcasts arrive without one.
 
 ## Chrome extension
 
-The extension (`extension/`) connects to the local host over `localhost` only. Load it unpacked in Chrome, copy its extension ID, and set `ALLOWED_ORIGIN=chrome-extension://<id>` in `.env`. No account or sign-in is required; it does not phone home.
+1. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and select the `extension/` folder. For a global npm install it's at `$(npm root -g)/@ai-clyde/ai-browser-control/extension`.
+2. Start `ai-browser-control`. The popup shows a green dot once it connects, and the toolbar badge shows how many actions are waiting for approval.
+3. Optional: lock the host to your copy of the extension with `ALLOWED_ORIGIN=chrome-extension://<id>`. The popup shows the ID.
+
+The popup offers Approve and Deny, a live view of the AI tab, task Run and Stop, and manual actions. It talks only to `127.0.0.1`.
 
 ## Security
 
-- This is an automation tool, not a security boundary.
-- Restrict the AI with `ALLOWED_URLS`.
-- Require human approval for sensitive actions via `CONFIRM_ACTIONS`.
-- Keep sensitive sites off the allow-list.
-- Treat AI-proposed actions as suggestions you can deny.
+This is an automation tool, not a sandbox. Anything the AI can reach, it can click.
+
+- Keep `ALLOWED_URLS` as narrow as the task allows, and keep banking, email and admin sites off it.
+- Use `CONFIRM_ACTIONS=submit` (the default) or stricter, and read actions before you approve them.
+- The launched Chrome uses its own profile, so it never sees your everyday cookies. If you sign in to something there, the AI can use that session.
+- Page text goes to whichever model you configure. Use a local model for private pages.
 
 See [SECURITY.md](./SECURITY.md).
-
-## Publishing to npm
-
-This package publishes to npm via GitHub Actions. Bump the version (`npm version patch`), push to `master`, and the `publish.yml` workflow publishes using OIDC trusted publishing (no `NPM_TOKEN` needed) and creates a GitHub Release.
 
 ## Development
 
 ```bash
 git clone https://github.com/PyMite6941/ai-browser-control.git
 cd ai-browser-control
-npm install
-npm run build      # tsc
-npm test           # vitest
-npm run start      # local host
+npm install        # also builds
+npm test           # unit tests + end-to-end tests against a real headless Chrome
+npm run start
 ```
+
+The end-to-end tests are skipped when no Chrome, Chromium or Edge is installed. Set `CHROME_PATH` to point at one. `npm run icons` regenerates the extension icons.
+
+Publishing: bump `version` (`npm version patch`) and push to `master`. The `publish.yml` workflow builds, tests, and publishes with npm trusted publishing (OIDC), then creates a GitHub Release.
 
 ## License
 

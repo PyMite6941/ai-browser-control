@@ -25,3 +25,6 @@ Thumbs.db
 
 # Chrome extension
 extension/*.crx
+
+# Convenience scripts (gitignored — local only)
+scripts/*.sh

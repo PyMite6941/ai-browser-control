@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#101827" />
-    <meta name="description" content="Usage guide for AI Browser Control: CLI, library API, actions, monitoring, confirm/deny, local models." />
+    <meta name="description" content="Usage guide for AI Browser Control: CLI, AI tasks, actions, Node library, HTTP API and extension protocol." />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <title>Usage — AI Browser Control</title>
     <link rel="stylesheet" href="./site.css" />
@@ -16,6 +16,7 @@
         <div class="nav-links">
           <a href="./">Home</a>
           <a href="./setup.html">Setup</a>
+          <a href="./usage.html" aria-current="page">Usage</a>
           <a href="./monitor.html">Monitor</a>
           <a href="https://github.com/PyMite6941/ai-browser-control">GitHub</a>
         </div>
@@ -28,94 +29,104 @@
 
       <section>
         <h2>CLI</h2>
-        <pre>ai-browser-control                     # start with .env defaults
-ai-browser-control --port 8765           # custom host port
-ai-browser-control --monitor-port 8766   # custom monitor port
-ai-browser-control --allowed-origin chrome-extension://abc123
-ai-browser-control --ai-config ./my-ai.json</pre>
+        <pre>ai-browser-control                          # start; launch Chrome if needed
+ai-browser-control --task "…"               # run one task, print the result, exit
+ai-browser-control --allowed-urls wikipedia.org --confirm-actions all
+ai-browser-control --no-launch --cdp http://127.0.0.1:9333
+ai-browser-control --headless --max-steps 40
+ai-browser-control --ai-config ./model.json # {"baseUrl": "...", "model": "...", "apiKey": "..."}
+ai-browser-control --help</pre>
+        <p>Every flag has an environment-variable twin (see <code>--help</code> and <code>.env.example</code>), and a <code>.env</code> file in the current folder is loaded automatically. With <code>--task</code>, the exit code is 0 when the model finished the task and 1 otherwise. Gated actions still wait for you in the monitor.</p>
       </section>
 
       <section>
-        <h2>Library API</h2>
-        <pre>import { BrowserController, HostServer, CDPClient } from 'ai-browser-control';
-import type { HostConfig, AIConfig } from 'ai-browser-control';
-
-// Low level: drive one AI-managed tab directly
-const controller = new BrowserController('http://localhost:9222', {
-  port: 8765,
-  monitorPort: 8766,
-  allowedOrigin: '*',
-  allowedUrls: ['*'],
-  confirmActions: [],
-});
-await controller.start();
-
-const result = await controller.execute({
-  type: 'navigate',
-  url: 'https://example.com',
-  reason: 'Open example.com',
-});
-console.log(result.url, result.title);
-
-const shot = await controller.execute({ type: 'screenshot' });
-// shot.data is a base64 PNG
-
-await controller.stop();</pre>
+        <h2>How an AI task runs</h2>
+        <ol>
+          <li>The host reads the page: URL, title, visible text, and up to 80 visible interactive elements. Each element gets a stable selector such as <code>[data-abc-id="4"]</code>.</li>
+          <li>The model receives the task, the steps so far (with failures) and the page, and replies with one JSON action.</li>
+          <li>The action is validated, checked against the allow-list, held for approval if required, then run with real mouse and keyboard events.</li>
+          <li>This repeats until the model replies <code>done</code> with an answer, the step budget runs out, or you press Stop. A denied action is reported to the model as a failed step, so it can try something else.</li>
+        </ol>
       </section>
 
       <section>
-        <h2>Host server (for the Chrome extension)</h2>
-        <pre>import { HostServer } from 'ai-browser-control';
-
-const server = new HostServer({
-  port: 8765,
-  monitorPort: 8766,
-  allowedOrigin: 'chrome-extension://YOUR_EXTENSION_ID',
-  allowedUrls: ['https://example.com'],
-  confirmActions: ['submit', 'download'],
-});
-
-server.setAIConfig({
-  provider: 'openai-compatible',
-  baseUrl: 'http://localhost:11434/v1',
-  apiKey: 'ollama',
-  model: 'llama3.1',
-});
-
-await server.start();</pre>
-      </section>
-
-      <section>
-        <h2>Action types</h2>
+        <h2>Actions</h2>
         <table>
-          <thead><tr><th>type</th><th>fields</th><th>description</th></tr></thead>
+          <thead><tr><th>type</th><th>fields</th><th>effect</th></tr></thead>
           <tbody>
-            <tr><td><code>navigate</code></td><td><code>url</code></td><td>Open a URL (checked against allow-list).</td></tr>
-            <tr><td><code>click</code></td><td><code>selector</code></td><td>Click a CSS selector on the page.</td></tr>
-            <tr><td><code>type</code></td><td><code>selector</code>, <code>text</code></td><td>Focus an element and type text.</td></tr>
-            <tr><td><code>press</code></td><td><code>key</code></td><td>Press a key (Enter, Tab, Escape, ArrowDown, …).</td></tr>
-            <tr><td><code>screenshot</code></td><td>—</td><td>Capture the tab as a base64 PNG.</td></tr>
-            <tr><td><code>getState</code></td><td>—</td><td>Return URL, title, and visible text.</td></tr>
-            <tr><td><code>wait</code></td><td><code>ms</code></td><td>Pause before the next action.</td></tr>
+            <tr><td><code>navigate</code></td><td><code>url</code></td><td>Open a URL and wait for it to load.</td></tr>
+            <tr><td><code>click</code></td><td><code>selector</code></td><td>Scroll into view, click the centre.</td></tr>
+            <tr><td><code>type</code></td><td><code>selector</code>, <code>text</code>, <code>clear?</code></td><td>Replace the field's value (or append with <code>clear: false</code>).</td></tr>
+            <tr><td><code>press</code></td><td><code>key</code></td><td>Enter, Tab, Escape, Backspace, Delete, arrows, Home, End, PageUp, PageDown, Space, or one character.</td></tr>
+            <tr><td><code>scroll</code></td><td><code>direction</code></td><td><code>down</code> or <code>up</code>.</td></tr>
+            <tr><td><code>back</code></td><td>—</td><td>History back.</td></tr>
+            <tr><td><code>screenshot</code></td><td>—</td><td>Base64 PNG in <code>data</code>.</td></tr>
+            <tr><td><code>getState</code></td><td>—</td><td><code>{ url, title, text, elements }</code> in <code>data</code>.</td></tr>
+            <tr><td><code>wait</code></td><td><code>ms</code></td><td>Pause, up to 30 s.</td></tr>
+            <tr><td><code>done</code></td><td><code>text</code></td><td>Finish a task with an answer.</td></tr>
           </tbody>
         </table>
       </section>
 
       <section>
-        <h2>Human confirmation</h2>
-        <p>When <code>CONFIRM_ACTIONS</code> includes an action type, the controller emits a <code>confirm</code> event and waits. The monitor dashboard and the extension both show pending actions with Approve / Deny buttons. Approved actions are re-submitted and run; denied ones are discarded. Confirmations time out after five minutes.</p>
+        <h2>Node library</h2>
+        <pre>import { BrowserController, launchChrome } from '@ai-clyde/ai-browser-control';
+
+const chrome = await launchChrome({ port: 9222, headless: true });
+const browser = new BrowserController(chrome.endpoint, {
+  allowedUrls: ['wikipedia.org'],
+  confirmActions: ['submit'],
+});
+await browser.start();
+
+browser.on('confirm', ({ requestId, action }) => {
+  // Ask a human however you like, then:
+  browser.respond(requestId, true);
+});
+
+await browser.execute({ type: 'navigate', url: 'https://en.wikipedia.org' });
+const page = await browser.getPageState();
+
+browser.setAIConfig({ provider: 'ollama', baseUrl: 'http://localhost:11434/v1', apiKey: '', model: 'llama3.1' });
+const { ok, summary, steps } = await browser.runTask('Find when Ada Lovelace was born');
+
+await browser.stop();
+await chrome.kill();</pre>
+        <p>Events: <code>status</code>, <code>action</code>, <code>frame</code> (live JPEG), <code>confirm</code>, <code>resolved</code> and <code>task</code>. To use a model that doesn't speak the OpenAI protocol, pass <code>setProvider</code> any object with <code>propose({ task, state, history })</code> that returns an action. <code>HostServer</code> adds the monitor and extension endpoints around a controller.</p>
       </section>
 
       <section>
-        <h2>Local models (no API cost)</h2>
-        <p>Because the provider is OpenAI-compatible, any local model server exposing a <code>/v1/chat/completions</code> endpoint works:</p>
-        <ul>
-          <li><b>Ollama:</b> <code>http://localhost:11434/v1</code>, model e.g. <code>llama3.1</code></li>
-          <li><b>LM Studio:</b> <code>http://localhost:1234/v1</code>, any loaded model</li>
-          <li><b>text-generation-webui / llama.cpp:</b> their OpenAI-compatible endpoint</li>
-        </ul>
-        <p class="note">Smaller local models may struggle to emit valid JSON actions. If parsing fails, the controller falls back to <code>getState</code> rather than acting blindly.</p>
+        <h2>HTTP API</h2>
+        <p>Served on the monitor port (default <code>http://127.0.0.1:8766</code>). POSTs must send <code>Content-Type: application/json</code>.</p>
+        <table>
+          <thead><tr><th>route</th><th>purpose</th></tr></thead>
+          <tbody>
+            <tr><td><code>GET /api/state</code></td><td>Running state, session, pending approvals, AI status, policy.</td></tr>
+            <tr><td><code>GET /api/events</code></td><td>Server-Sent Events stream of everything below plus live frames.</td></tr>
+            <tr><td><code>GET /api/pending</code></td><td>Actions waiting for approval.</td></tr>
+            <tr><td><code>POST /api/action</code></td><td><code>{ "action": { … } }</code>. Answers when the action has run (or was denied).</td></tr>
+            <tr><td><code>POST /api/confirm</code></td><td><code>{ "requestId": "…", "approved": true }</code></td></tr>
+            <tr><td><code>POST /api/task</code></td><td><code>{ "task": "…", "maxSteps": 25 }</code>. Starts a task (<code>202</code>).</td></tr>
+            <tr><td><code>POST /api/task/stop</code></td><td>Stops the running task.</td></tr>
+            <tr><td><code>POST /api/propose</code></td><td><code>{ "instruction": "…" }</code>. Returns the model's next action without running it.</td></tr>
+          </tbody>
+        </table>
+        <pre>curl -s -X POST http://127.0.0.1:8766/api/action \
+  -H 'Content-Type: application/json' \
+  -d '{"action":{"type":"navigate","url":"https://example.com"}}'</pre>
+      </section>
+
+      <section>
+        <h2>Extension WebSocket</h2>
+        <p>The extension connects to <code>ws://127.0.0.1:8765</code> and sends <code>{ "id": 1, "kind": "…" }</code>. Kinds are <code>state</code>, <code>action</code>, <code>screenshot</code>, <code>task</code>, <code>stopTask</code>, <code>confirm</code>, <code>deny</code>, <code>propose</code> and <code>ping</code>. Replies echo the <code>id</code>, and broadcasts (<code>confirm</code>, <code>frame</code>, <code>task</code>, …) arrive without one. Connections from web-page origins are always refused.</p>
       </section>
     </main>
+
+    <footer>
+      <div class="wrap">
+        <span>AI Browser Control · MIT License</span>
+        <span><a href="https://github.com/PyMite6941/ai-browser-control">Source on GitHub</a></span>
+      </div>
+    </footer>
   </body>
 </html>

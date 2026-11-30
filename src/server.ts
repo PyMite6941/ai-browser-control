@@ -1,333 +1,376 @@
-// Local host server.
-// Runs on the user's computer. Two listeners:
-// 1) WebSocket (HOST_PORT) — the Chrome extension connects here to send/receive actions.
-// 2) HTTP (MONITOR_PORT) — human monitoring dashboard (view state, screenshots, confirm/deny).
+// Local host server. Runs on your computer and exposes:
+//   1) WebSocket on `port` (default 8765) for the Chrome extension.
+//   2) HTTP on `monitorPort` (default 8766): the human monitor dashboard, a
+//      JSON API, and a Server-Sent Events stream of live updates.
 //
-// No sign-in, no cloud account. The extension connects over localhost (or LAN)
-// and is gated by ALLOWED_ORIGIN.
+// No accounts and no cloud relay. Both listeners bind to 127.0.0.1 by default.
+// Web pages you visit cannot use them: requests must carry a loopback Host
+// header (blocks DNS rebinding), the API sends no CORS headers, writes need
+// `Content-Type: application/json` plus a same-origin (or absent) Origin, and
+// the WebSocket refuses http(s) origins.
 
-import http from 'http';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
-import WebSocket, { Server as WebSocketServer } from 'ws';
+import WebSocket, { WebSocketServer } from 'ws';
 import { BrowserController } from './browser-controller.js';
-import type {
-  AIAction,
-  ActionResult,
-  AIConfig,
-  HostConfig,
-  PendingConfirmation,
-} from './types.js';
+import { describeAction } from './policy.js';
+import type { AIAction, AIConfig, HostConfig } from './types.js';
 
-const HTML_PATH = path.join(process.cwd(), 'docs', 'monitor.html');
+const MONITOR_HTML = path.join(__dirname, '..', 'monitor', 'index.html');
+const MAX_BODY = 1024 * 1024;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+type Broadcast = { kind: string; [k: string]: any };
 
 export class HostServer {
-  private config: HostConfig;
-  private controller: BrowserController;
+  readonly config: HostConfig;
+  readonly controller: BrowserController;
   private wss: WebSocketServer | null = null;
   private httpServer: http.Server | null = null;
-  private extensionClients = new Set<WebSocket>();
-  private confirmClients = new Set<WebSocket>();
-  private pending = new Map<string, PendingConfirmation>();
+  private wsClients = new Set<WebSocket>();
+  private sseClients = new Set<http.ServerResponse>();
+  private log: Broadcast[] = [];
+  private lastTask: Broadcast | null = null;
 
-  constructor(config: HostConfig) {
-    this.config = config;
-    this.controller = new BrowserController(`http://localhost:9222`, config);
-    this.controller.on('status', (e) => this.handleControllerEvent({ kind: 'status', ...e }));
-    this.controller.on('action', (e) => this.handleControllerEvent({ kind: 'action', ...e }));
-    this.controller.on('screenshot', (e) => this.handleControllerEvent({ kind: 'screenshot', ...e }));
-    this.controller.on('confirm', (e) => this.handleControllerEvent({ kind: 'confirm', ...e }));
-    this.controller.on('error', (e) => this.handleControllerEvent({ kind: 'error', ...e }));
-  }
+  constructor(config: HostConfig, controller?: BrowserController) {
+    this.config = {
+      ...config,
+      cdpUrl: config.cdpUrl || 'http://127.0.0.1:9222',
+      bindHost: config.bindHost || '127.0.0.1',
+    };
+    this.controller = controller ?? new BrowserController(this.config.cdpUrl, this.config);
 
-  async start(): Promise<void> {
-    await this.controller.start();
-
-    // WebSocket for the extension.
-    this.wss = new WebSocketServer({ port: this.config.port });
-    this.wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
-      const origin = req.headers.origin || '';
-      if (!this.isAllowedOrigin(origin)) {
-        ws.close(1008, 'Origin not allowed');
-        return;
-      }
-      this.extensionClients.add(ws);
-      ws.on('message', (raw: Buffer) => this.onExtensionMessage(ws, raw));
-      ws.on('close', () => this.extensionClients.delete(ws));
-      ws.on('error', () => this.extensionClients.delete(ws));
-      this.send(ws, { kind: 'hello', role: 'extension', running: this.controller.isRunning() });
+    const c = this.controller;
+    c.on('status', (e) => this.broadcast({ kind: 'status', ...e }, true));
+    c.on('action', (e) => {
+      // Keep screenshots and page dumps out of the log; short answers stay.
+      const { data, ...rest } = e.result;
+      const small = typeof data === 'string' && data.length <= 2000;
+      this.broadcast({ kind: 'action', action: e.action, result: small ? e.result : rest }, true);
     });
-
-    // HTTP monitor + confirmation endpoint.
-    this.httpServer = http.createServer((req: http.IncomingMessage, res: http.ServerResponse) => this.handleHTTP(req, res));
-    await new Promise<void>((resolve, reject) => {
-      this.httpServer!.listen(this.config.monitorPort, () => {
-        resolve();
-      });
+    c.on('frame', (e) => this.broadcast({ kind: 'frame', ...e }));
+    c.on('confirm', (e) => this.broadcast({ kind: 'confirm', ...e }, true));
+    c.on('resolved', (e) => this.broadcast({ kind: 'resolved', ...e }, true));
+    c.on('task', (e) => {
+      const msg = { kind: 'task', ...e };
+      this.lastTask = msg;
+      this.broadcast(msg, ['started', 'step', 'done', 'failed'].includes(e.state));
     });
-
-    console.log(`[ai-browser-control] host WS on :${this.config.port}`);
-    console.log(`[ai-browser-control] monitor HTTP on :${this.config.monitorPort}`);
-    console.log(`[ai-browser-control] AI-managed tab: ${this.controller.getSession()?.url || 'starting...'}`);
-  }
-
-  async stop(): Promise<void> {
-    await this.controller.stop();
-    this.wss?.close();
-    this.httpServer?.close();
   }
 
   setAIConfig(aiConfig: AIConfig): void {
     this.controller.setAIConfig(aiConfig);
   }
 
-  private isAllowedOrigin(origin: string): boolean {
-    if (!this.config.allowedOrigin) return true;
-    if (this.config.allowedOrigin === '*') return true;
-    return origin === this.config.allowedOrigin || origin.startsWith('chrome-extension://');
+  get monitorUrl(): string {
+    const host = this.config.bindHost === '0.0.0.0' ? '127.0.0.1' : this.config.bindHost;
+    return `http://${host}:${this.config.monitorPort}/`;
   }
 
-  private onExtensionMessage(ws: WebSocket, raw: Buffer): void {
+  async start(): Promise<void> {
+    const host = this.config.bindHost!;
+
+    this.httpServer = http.createServer((req, res) => {
+      this.handleHTTP(req, res).catch((err) => {
+        if (!res.headersSent) this.json(res, 500, { ok: false, error: String(err?.message || err) });
+        else res.end();
+      });
+    });
+    await listen(this.httpServer, this.config.monitorPort, host);
+
+    this.wss = new WebSocketServer({ port: this.config.port, host, maxPayload: MAX_BODY });
+    await new Promise<void>((resolve, reject) => {
+      this.wss!.once('listening', resolve);
+      this.wss!.once('error', (err) => reject(portError(err, this.config.port, 'host')));
+    });
+    this.wss.on('connection', (ws, req) => this.onConnection(ws, req));
+
+    try {
+      await this.controller.start();
+    } catch (err) {
+      await this.closeListeners();
+      throw err;
+    }
+    this.log.push({ kind: 'status', text: 'Host started', t: Date.now() });
+  }
+
+  async stop(): Promise<void> {
+    await this.controller.stop();
+    await this.closeListeners();
+  }
+
+  private async closeListeners(): Promise<void> {
+    for (const ws of this.wsClients) ws.terminate();
+    for (const res of this.sseClients) res.end();
+    this.wsClients.clear();
+    this.sseClients.clear();
+    await new Promise<void>((r) => (this.wss ? this.wss.close(() => r()) : r()));
+    await new Promise<void>((r) => {
+      if (!this.httpServer) return r();
+      this.httpServer.closeAllConnections?.();
+      this.httpServer.close(() => r());
+    });
+    this.wss = null;
+    this.httpServer = null;
+  }
+
+  // ---------- access checks ----------
+
+  /** Host header must name a loopback address (or the bind host) on our port. */
+  private isAllowedHost(hostHeader: string | undefined, port: number): boolean {
+    if (!hostHeader) return false;
+    const m = /^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/.exec(hostHeader.toLowerCase());
+    if (!m) return false;
+    if (m[2] && Number(m[2]) !== port) return false;
+    return LOOPBACK_HOSTS.has(m[1]) || m[1] === this.config.bindHost;
+  }
+
+  /** Extension WebSocket origin check. Web pages are never accepted. */
+  isAllowedWsOrigin(origin: string | undefined): boolean {
+    if (!origin) return true; // Non-browser local client (scripts, tests).
+    if (/^https?:/i.test(origin)) return false;
+    const allowed = (this.config.allowedOrigin || 'chrome-extension://*').trim();
+    if (allowed === '*' || allowed === 'chrome-extension://*') return origin.startsWith('chrome-extension://');
+    return allowed.split(',').map((s) => s.trim()).includes(origin);
+  }
+
+  // ---------- WebSocket (extension) ----------
+
+  private onConnection(ws: WebSocket, req: http.IncomingMessage): void {
+    if (!this.isAllowedHost(req.headers.host, this.config.port) || !this.isAllowedWsOrigin(req.headers.origin)) {
+      ws.close(1008, 'Origin not allowed');
+      return;
+    }
+    this.wsClients.add(ws);
+    ws.on('message', (raw) => this.onWsMessage(ws, raw.toString()));
+    ws.on('close', () => this.wsClients.delete(ws));
+    ws.on('error', () => this.wsClients.delete(ws));
+    this.sendWs(ws, { kind: 'hello', ...this.snapshot() });
+    const frame = this.controller.getLastFrame();
+    if (frame) this.sendWs(ws, { kind: 'frame', ...frame });
+  }
+
+  private async onWsMessage(ws: WebSocket, raw: string): Promise<void> {
     let msg: any;
     try {
-      msg = JSON.parse(raw.toString());
+      msg = JSON.parse(raw);
     } catch {
-      this.send(ws, { kind: 'error', error: 'Invalid JSON' });
-      return;
+      return this.sendWs(ws, { kind: 'error', error: 'Invalid JSON' });
     }
-
-    switch (msg.kind) {
-      case 'action': {
-        const action = msg.action as AIAction;
-        this.controller.execute(action).then((result) => {
-          this.send(ws, { kind: 'result', requestId: msg.requestId, result });
-        }).catch((err) => {
-          this.send(ws, { kind: 'error', requestId: msg.requestId, error: String(err) });
-        });
-        break;
-      }
-      case 'propose': {
-        this.controller.proposeAction(msg.instruction || '').then((action) => {
-          this.send(ws, { kind: 'proposal', requestId: msg.requestId, action });
-        }).catch((err) => {
-          this.send(ws, { kind: 'error', requestId: msg.requestId, error: String(err) });
-        });
-        break;
-      }
-      case 'confirm':
-        this.onConfirm(msg.requestId, true);
-        break;
-      case 'deny':
-        this.onConfirm(msg.requestId, false);
-        break;
-      case 'state':
-        this.send(ws, {
-          kind: 'state',
-          session: this.controller.getSession(),
-          running: this.controller.isRunning(),
-        });
-        break;
-      case 'screenshot':
-        this.controller.execute({ type: 'screenshot' }).then((result) => {
-          this.send(ws, { kind: 'screenshot', data: result.data });
-        });
-        break;
-      default:
-        this.send(ws, { kind: 'error', error: `Unknown kind: ${msg.kind}` });
-    }
-  }
-
-  private async onConfirm(requestId: string, approved: boolean): Promise<void> {
-    const pending = this.pending.get(requestId);
-    if (!pending) return;
-    pending.resolved = true;
-
-    if (approved) {
-      // Re-submit the original action so it actually runs now.
-      const result = await this.controller.execute(pending.action);
-      pending.result = result;
-      this.broadcastConfirm({ kind: 'confirmResult', requestId, approved, result });
-    } else {
-      pending.result = { ok: false, error: 'Denied by human' };
-      this.broadcastConfirm({ kind: 'confirmResult', requestId, approved: false, result: pending.result });
-    }
-
-    this.pending.delete(requestId);
-    // Notify extension clients waiting on this request.
-    for (const ws of this.extensionClients) {
-      this.send(ws, { kind: 'confirmResult', requestId, approved, result: pending.result });
-    }
-  }
-
-  private handleControllerEvent(event: any): void {
-    switch (event.kind) {
-      case 'status':
-        console.log(`[browser] ${event.text}`);
-        break;
-      case 'action':
-        console.log(`[browser] ${event.action.type} -> ${event.result.ok ? 'ok' : event.result.error}`);
-        break;
-      case 'confirm': {
-        const pending: PendingConfirmation = {
-          requestId: event.requestId,
-          action: event.action,
-          timestamp: Date.now(),
-          resolved: false,
-        };
-        this.pending.set(event.requestId, pending);
-        // Auto-expire after 5 minutes.
-        setTimeout(() => {
-          if (!pending.resolved) {
-            pending.resolved = true;
-            pending.result = { ok: false, error: 'Confirmation timed out' };
-            this.pending.delete(event.requestId);
-            this.broadcastConfirm({
-              kind: 'confirmResult',
-              requestId: event.requestId,
-              approved: false,
-              result: pending.result,
-            });
-          }
-        }, 5 * 60 * 1000);
-        this.broadcastConfirm({ kind: 'confirm', requestId: event.requestId, action: event.action });
-        break;
-      }
-      case 'screenshot':
-        for (const ws of this.extensionClients) {
-          this.send(ws, { kind: 'screenshot', data: event.data, url: event.url, title: event.title });
+    const id = msg?.id;
+    const reply = (body: object) => this.sendWs(ws, { id, ...body });
+    try {
+      switch (msg?.kind) {
+        case 'ping':
+          return reply({ kind: 'pong' });
+        case 'state':
+          return reply({ kind: 'state', ...this.snapshot() });
+        case 'action':
+          return reply({ kind: 'result', result: await this.controller.execute(msg.action as AIAction) });
+        case 'screenshot': {
+          const result = await this.controller.execute({ type: 'screenshot' });
+          return reply({ kind: 'screenshot', ok: result.ok, data: result.data, mime: 'image/png', error: result.error });
         }
-        for (const ws of this.confirmClients) {
-          this.send(ws, { kind: 'screenshot', data: event.data, url: event.url, title: event.title });
-        }
-        break;
-      case 'error':
-        console.error(`[browser] error: ${event.error}`);
-        break;
+        case 'propose':
+          return reply({ kind: 'proposal', action: await this.controller.proposeAction(String(msg.instruction || '')) });
+        case 'task':
+          this.startTask(String(msg.task || ''), msg.maxSteps);
+          return reply({ kind: 'ack', ok: true });
+        case 'stopTask':
+          return reply({ kind: 'ack', ok: this.controller.stopTask() });
+        case 'confirm':
+        case 'deny':
+          return reply({ kind: 'ack', ok: this.controller.respond(String(msg.requestId), msg.kind === 'confirm') });
+        default:
+          return reply({ kind: 'error', error: `Unknown kind: ${msg?.kind}` });
+      }
+    } catch (err) {
+      reply({ kind: 'error', error: err instanceof Error ? err.message : String(err) });
     }
   }
 
-  private broadcastConfirm(msg: any): void {
+  private sendWs(ws: WebSocket, msg: object): void {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg), () => {});
+  }
+
+  // ---------- shared ----------
+
+  private snapshot() {
+    return {
+      running: this.controller.isRunning(),
+      session: this.controller.getSession(),
+      pending: this.controller.getPending(),
+      hasAI: this.controller.hasProvider(),
+      taskRunning: this.controller.isTaskRunning(),
+      task: this.lastTask,
+      config: {
+        monitorPort: this.config.monitorPort,
+        allowedUrls: this.controller.config.allowedUrls,
+        confirmActions: this.controller.config.confirmActions,
+        maxSteps: this.controller.config.maxSteps,
+        confirmTimeoutMs: this.controller.config.confirmTimeoutMs,
+      },
+    };
+  }
+
+  /** Start an AI task in the background; progress is broadcast as `task` events. */
+  private startTask(task: string, maxSteps?: unknown): void {
+    if (!task.trim()) throw new Error('Task is empty');
+    if (this.controller.isTaskRunning()) throw new Error('A task is already running');
+    if (!this.controller.hasProvider()) {
+      throw new Error('No AI provider configured. Set AI_BASE_URL, AI_API_KEY and AI_MODEL (see .env.example).');
+    }
+    const n = Number(maxSteps);
+    this.controller.runTask(task, Number.isInteger(n) && n > 0 ? { maxSteps: Math.min(n, 200) } : {}).catch(() => {});
+  }
+
+  private broadcast(msg: Broadcast, keep = false): void {
+    if (keep) {
+      this.log.push({ ...msg, t: Date.now() });
+      if (this.log.length > 200) this.log.splice(0, this.log.length - 200);
+      this.printLog(msg);
+    }
     const text = JSON.stringify(msg);
-    for (const ws of this.confirmClients) this.send(ws, text);
-    for (const ws of this.extensionClients) this.send(ws, text);
+    for (const ws of this.wsClients) if (ws.readyState === WebSocket.OPEN) ws.send(text, () => {});
+    for (const res of this.sseClients) res.write(`data: ${text}\n\n`);
   }
 
-  private send(ws: WebSocket, msg: any): void {
-    if (ws.readyState === WebSocket.OPEN) {
-      try {
-        ws.send(JSON.stringify(msg));
-      } catch {}
+  private printLog(msg: Broadcast): void {
+    const p = '[ai-browser-control]';
+    if (msg.kind === 'status') console.log(`${p} ${msg.text}`);
+    else if (msg.kind === 'action') {
+      console.log(`${p} ${describeAction(msg.action)} -> ${msg.result.ok ? 'ok' : msg.result.error}`);
+    } else if (msg.kind === 'confirm') console.log(`${p} waiting for approval: ${describeAction(msg.action)}`);
+    else if (msg.kind === 'task' && msg.state === 'started') console.log(`${p} task started: ${msg.task}`);
+    else if (msg.kind === 'task' && (msg.state === 'done' || msg.state === 'failed')) {
+      console.log(`${p} task ${msg.state}: ${msg.summary}`);
     }
   }
 
-  // ---------- HTTP monitor ----------
+  // ---------- HTTP ----------
 
   private async handleHTTP(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    const url = new URL(req.url || '', `http://localhost:${this.config.monitorPort}`);
-    const pathname = url.pathname;
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204);
-      res.end();
-      return;
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    if (!this.isAllowedHost(req.headers.host, this.config.monitorPort)) {
+      return this.json(res, 403, { ok: false, error: 'Forbidden host' });
     }
+    const { pathname } = new URL(req.url || '/', 'http://localhost');
+    const method = req.method || 'GET';
 
-    // Serve the monitor UI.
-    if (pathname === '/' || pathname === '/monitor') {
-      res.setHeader('Content-Type', 'text/html');
+    if (method === 'GET' && (pathname === '/' || pathname === '/monitor' || pathname === '/index.html')) {
       let html: string;
       try {
-        html = fs.readFileSync(HTML_PATH, 'utf8');
+        html = fs.readFileSync(MONITOR_HTML, 'utf8');
       } catch {
-        html = this.fallbackMonitorHTML();
+        html = '<!doctype html><title>AI Browser Control</title><p>Monitor UI missing from this install.</p>';
       }
-      // Inject the monitor port + host port into the page.
-      html = html.replace('__MONITOR_PORT__', String(this.config.monitorPort))
-        .replace('__HOST_PORT__', String(this.config.port));
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('X-Frame-Options', 'DENY');
+      res.setHeader('Content-Security-Policy',
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'");
       res.writeHead(200);
       res.end(html);
       return;
     }
 
-    // JSON API endpoints.
-    if (pathname === '/api/state') {
-      res.setHeader('Content-Type', 'application/json');
-      res.writeHead(200);
-      res.end(JSON.stringify({
-        running: this.controller.isRunning(),
-        session: this.controller.getSession(),
-      }));
-      return;
+    if (method === 'GET' && pathname === '/api/state') return this.json(res, 200, this.snapshot());
+    if (method === 'GET' && pathname === '/api/pending') return this.json(res, 200, this.controller.getPending());
+    if (method === 'GET' && pathname === '/api/log') return this.json(res, 200, this.log);
+    if (method === 'GET' && pathname === '/api/events') return this.openEvents(res);
+
+    if (method === 'POST' && pathname.startsWith('/api/')) {
+      const origin = req.headers.origin;
+      const self = `http://${req.headers.host}`;
+      if (origin && origin !== self) return this.json(res, 403, { ok: false, error: 'Cross-origin request refused' });
+      if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) {
+        return this.json(res, 415, { ok: false, error: 'Content-Type must be application/json' });
+      }
+      let body: any;
+      try {
+        body = JSON.parse((await readBody(req)) || '{}');
+      } catch (err) {
+        return this.json(res, 400, { ok: false, error: (err as Error).message || 'Invalid JSON body' });
+      }
+
+      switch (pathname) {
+        case '/api/action':
+          return this.json(res, 200, await this.controller.execute(body.action as AIAction));
+        case '/api/confirm': {
+          const ok = this.controller.respond(String(body.requestId), body.approved === true);
+          return this.json(res, ok ? 200 : 404, ok ? { ok } : { ok, error: 'No such pending action' });
+        }
+        case '/api/propose':
+          try {
+            return this.json(res, 200, { ok: true, action: await this.controller.proposeAction(String(body.instruction || '')) });
+          } catch (err) {
+            return this.json(res, 400, { ok: false, error: (err as Error).message });
+          }
+        case '/api/task':
+          try {
+            this.startTask(String(body.task || ''), body.maxSteps);
+            return this.json(res, 202, { ok: true });
+          } catch (err) {
+            return this.json(res, 409, { ok: false, error: (err as Error).message });
+          }
+        case '/api/task/stop':
+          return this.json(res, 200, { ok: this.controller.stopTask() });
+      }
     }
 
-    if (pathname === '/api/pending') {
-      res.setHeader('Content-Type', 'application/json');
-      res.writeHead(200);
-      res.end(JSON.stringify(Array.from(this.pending.entries()).map(([id, p]) => ({
-        id,
-        action: p.action,
-        timestamp: p.timestamp,
-      }))));
-      return;
-    }
-
-    if (pathname === '/api/confirm' && req.method === 'POST') {
-      let body = '';
-      for await (const chunk of req as any) body += chunk;
-      let parsed: any;
-      try { parsed = JSON.parse(body); } catch { parsed = {}; }
-      const approved = parsed.approved === true;
-      await this.onConfirm(parsed.requestId, approved);
-      res.setHeader('Content-Type', 'application/json');
-      res.writeHead(200);
-      res.end(JSON.stringify({ ok: true }));
-      return;
-    }
-
-    if (pathname === '/api/action' && req.method === 'POST') {
-      let body = '';
-      for await (const chunk of req as any) body += chunk;
-      let parsed: any;
-      try { parsed = JSON.parse(body); } catch { parsed = {}; }
-      const action = parsed.action as AIAction;
-      this.controller.execute(action).then((result) => {
-        res.setHeader('Content-Type', 'application/json');
-        res.writeHead(200);
-        res.end(JSON.stringify(result));
-      }).catch((err) => {
-        res.setHeader('Content-Type', 'application/json');
-        res.writeHead(500);
-        res.end(JSON.stringify({ ok: false, error: String(err) }));
-      });
-      return;
-    }
-
-    res.writeHead(404);
-    res.end('not found');
+    this.json(res, 404, { ok: false, error: 'Not found' });
   }
 
-  private fallbackMonitorHTML(): string {
-    return `<!doctype html><html><head><meta charset="utf-8"><title>AI Browser Control Monitor</title></head>
-<body style="font-family:sans-serif;background:#101827;color:#edf2f7;padding:24px">
-<h1>AI Browser Control Monitor</h1>
-<div id="status">Loading...</div>
-<img id="shot" style="max-width:100%;border:1px solid #28374c;margin-top:12px" />
-<script>
-const MONITOR_PORT = __MONITOR_PORT__;
-async function load(){
-  const s = document.getElementById('status');
-  const shot = document.getElementById('shot');
-  try{
-    const r = await fetch('http://localhost:'+MONITOR_PORT+'/api/state');
-    const j = await r.json();
-    s.textContent = 'Running: '+j.running+' | '+ (j.session?.url||'—');
-  }catch(e){ s.textContent = 'Monitor unavailable'; }
-  setTimeout(load, 2000);
+  private openEvents(res: http.ServerResponse): void {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+    });
+    res.write(`retry: 2000\n\ndata: ${JSON.stringify({ kind: 'hello', ...this.snapshot(), log: this.log.slice(-50) })}\n\n`);
+    const frame = this.controller.getLastFrame();
+    if (frame) res.write(`data: ${JSON.stringify({ kind: 'frame', ...frame })}\n\n`);
+    this.sseClients.add(res);
+    const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
+    res.on('close', () => {
+      clearInterval(ping);
+      this.sseClients.delete(res);
+    });
+  }
+
+  private json(res: http.ServerResponse, status: number, body: unknown): void {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(body));
+  }
 }
-load();
-</script></body></html>`;
+
+function readBody(req: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => {
+      size += c.length;
+      if (size > MAX_BODY) {
+        reject(new Error('Request body too large'));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+function listen(server: http.Server, port: number, host: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.once('error', (err) => reject(portError(err, port, 'monitor')));
+    server.listen(port, host, () => resolve());
+  });
+}
+
+function portError(err: any, port: number, what: string): Error {
+  if (err?.code === 'EADDRINUSE') {
+    return new Error(`Port ${port} (${what}) is already in use. Pick another with --${what === 'host' ? 'port' : 'monitor-port'}.`);
   }
+  return err;
 }
